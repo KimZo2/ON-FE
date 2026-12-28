@@ -32,6 +32,9 @@ export class MetaverseScene extends (Phaser?.Scene || Object) {
         // 맵 생성
         this.createMap();
 
+        // 플레이어 애니메이션 생성
+        this.createPlayerAnimations();
+
         // 소켓 이벤트 리스너 설정 (플레이어 생성 전에 먼저 설정)
         this.setupSocketListeners();
 
@@ -44,9 +47,6 @@ export class MetaverseScene extends (Phaser?.Scene || Object) {
         // 카메라가 플레이어를 따라가도록 설정
         this.cameras.main.startFollow(this.currentPlayer);
         this.cameras.main.setZoom(1.5);
-
-        // 플레이어 애니메이션 생성
-        this.createPlayerAnimations();
 
         // UI 생성
         this.createUI();
