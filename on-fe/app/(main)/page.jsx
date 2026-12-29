@@ -6,10 +6,12 @@ import DefaultPageFrame from '@/components/DefaultPageFrame';
 import ROUTES from '@/constants/ROUTES';
 import { useUserStore } from '@/stores/userStore';
 import { pressStart2P } from '@/constants/FONT';
-import styles from '../plaza/plaza.module.css';
+import Plaza from '../plaza/Plaza';
 
 export default function Main() {
     const member = useUserStore(state => state.loginStatus);
+    const authStatus = useUserStore(state => state.authStatus);
+    if (authStatus !== 'ready' && !member) return null;
 
     if (member) {
         return (
@@ -29,20 +31,5 @@ export default function Main() {
         );
     }
 
-    return (
-        <main lang="ko" className={styles.screen}>
-            <div className={styles.school} />
-            <header className={styles.header}>
-                <h1><span className={styles.brand}>ON</span>아지트</h1>
-                <Link href={ROUTES.LOGIN} className={styles.login}>회원 로그인</Link>
-            </header>
-            <section className={styles.welcome}>
-                <Image src="/plaza/stand-yellow.webp" width={108} height={120} alt="" unoptimized />
-                <h2>각자의 할 일, 함께하는 시간.</h2>
-                <Link href="/plaza" className={styles.primary}>
-                    로그인 없이 시작하기 <span aria-hidden="true">→</span>
-                </Link>
-            </section>
-        </main>
-    );
+    return <Plaza />;
 }
