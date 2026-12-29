@@ -36,7 +36,10 @@ export class MetaverseScene extends (Phaser?.Scene || Object) {
         this.createPlayerAnimations();
 
         // 소켓 이벤트 리스너 설정 (플레이어 생성 전에 먼저 설정)
+        this.roomListeners = [];
         this.setupSocketListeners();
+        this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.shutdown, this);
+        this.events.once(Phaser.Scenes.Events.DESTROY, this.shutdown, this);
 
         // 현재 플레이어 생성
         this.createCurrentPlayer();
@@ -51,15 +54,14 @@ export class MetaverseScene extends (Phaser?.Scene || Object) {
         // UI 생성
         this.createUI();
 
-        GameEventBus.notifySceneReady(this);
-        
         // 온라인 카운트 업데이트 리스너 (GameEventBus를 통해)
-        GameEventBus.onOnlineCountUpdate((count) => {
+        this.listen('game:onlineCountUpdate', (count) => {
             this.onlineCountText.setText(`온라인: ${count}명`);
         });
 
         // scene ready 이벤트 emit
         this.game.events.emit('metaverse-scene-ready', this);
+        GameEventBus.notifySceneReady(this);
     }
 
     createPlayerAnimations() {
@@ -260,11 +262,16 @@ export class MetaverseScene extends (Phaser?.Scene || Object) {
         this.handleRoomChange?.();
     }
 
+    listen(event, listener) {
+        this.roomListeners.push([event, listener]);
+        GameEventBus.on(event, listener);
+    }
+
     setupSocketListeners() {
         // GameEventBus를 통한 게임 렌더링 이벤트 리스너 등록
 
         // 다른 플레이어 이동 렌더링
-        GameEventBus.onPlayerMoved((playerData) => {
+        this.listen('game:playerMoved', (playerData) => {
             // 데이터 필드 정규화
             const normalizedData = {
                 ...playerData,
@@ -277,7 +284,7 @@ export class MetaverseScene extends (Phaser?.Scene || Object) {
         });
 
         // 전체 플레이어 상태 업데이트
-        GameEventBus.onPlayersSnapshot((snapshot) => {
+        this.listen('game:playersSnapshot', (snapshot) => {
             // 서버에서 오는 다양한 데이터 구조 처리
             let playersArray = snapshot;
             if (snapshot && snapshot.positions && Array.isArray(snapshot.positions)) {
@@ -321,7 +328,7 @@ export class MetaverseScene extends (Phaser?.Scene || Object) {
         });
 
         // 채팅 메시지 표시
-        GameEventBus.onChatReceived((messageData) => {
+        this.listen('game:chatReceived', (messageData) => {
             // 게임 내 채팅 UI 업데이트
             const displayText = `${messageData.playerName}: ${messageData.message}`;
             this.chatDisplayText.setText(displayText);
@@ -333,11 +340,11 @@ export class MetaverseScene extends (Phaser?.Scene || Object) {
         });
 
         // 플레이어 입장/퇴장
-        GameEventBus.onPlayerJoined((playerData) => {
+        this.listen('game:playerJoined', (playerData) => {
             this.addOtherPlayer(playerData);
         });
 
-        GameEventBus.onPlayerLeft((userId) => {
+        this.listen('game:playerLeft', (userId) => {
             this.removeOtherPlayer(userId);
         });
     }
@@ -541,8 +548,8 @@ export class MetaverseScene extends (Phaser?.Scene || Object) {
 
     // 씬 종료시 정리
     shutdown() {
-        // GameEventBus 리스너 정리 (필요시)
-        // InputEventBus는 이 씬에서 발송만 하므로 정리할 리스너 없음
-        // GameEventBus.removeAllListeners(); // 전체 앱에서 사용하므로 개별적으로 off 처리 권장
+        // 다른 씬과 React가 소유한 리스너는 유지한다.
+        this.roomListeners.forEach(([event, listener]) => GameEventBus.off(event, listener));
+        this.roomListeners = [];
     }
 }

@@ -13,7 +13,7 @@ const Header = () => {
   const router = useRouter();
   const pathname = usePathname();
   const loginStatus = useUserStore((state) => state.loginStatus);
-  const authStatus = useUserStore((state) => state.status);
+  const authStatus = useUserStore((state) => state.authStatus);
   const setLoginStatus = useUserStore((state) => state.setLoginStatus);
   const setAuthStatus = useUserStore((state) => state.setAuthStatus);
   const [mounted, setMounted] = useState(false);

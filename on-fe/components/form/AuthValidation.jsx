@@ -8,7 +8,7 @@ import { useUserStore } from "@/stores/userStore";
 const AuthValidation = ({ loginRequired = true, children }) => {
 
     const loginStatus = useUserStore((state) => state.loginStatus);
-    const authStatus = useUserStore((state) => state.status);
+    const authStatus = useUserStore((state) => state.authStatus);
     const router = useRouter();
     const [isOpen, setIsOpen] = useState(false);
 

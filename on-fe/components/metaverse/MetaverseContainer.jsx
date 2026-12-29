@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect } from 'react';
 import { toast } from 'react-hot-toast';
@@ -18,7 +19,7 @@ function MetaverseContent({ userId, userNickname, roomId }) {
     const phaserGame = usePhaserGame(
         metaverse.userId,
         metaverse.playerName,
-        roomId,
+        metaverse.isConnected ? roomId : null,
         // onGameReady callback
         (gameInstance) => {
             metaverse.setGameInstance(gameInstance);
@@ -68,18 +69,19 @@ function MetaverseContent({ userId, userNickname, roomId }) {
                 <div className="relative flex items-center justify-center w-full h-screen bg-black overflow-hidden">
                     <FlyingStar />
                     <div className="relative z-10 bg-black bg-opacity-50 backdrop-blur-sm border border-white border-opacity-20 rounded-xl p-8 text-center">
-                        <LoadingSpinner message='메타버스에 연결 중..' color='white'/>
+                        {!metaverse.error && <LoadingSpinner message='방에 입장하고 있어요' color='white'/>}
                         <p className="text-gray-300 mt-4">
                             {metaverse.error ? `연결 오류: ${metaverse.error}` : '잠시만 기다려주세요'}
                         </p>
                         {metaverse.error && (
                             <button
-                                onClick={metaverse.connect}
+                                onClick={metaverse.retry}
                                 className="mt-4 px-6 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition duration-200"
                             >
                                 다시 연결
                             </button>
                         )}
+                        <Link href="/room" className="block mt-4 text-white underline">방 목록으로</Link>
                     </div>
                 </div>
             ) : (

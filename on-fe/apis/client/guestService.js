@@ -1,0 +1,32 @@
+const SERVER = process.env.NEXT_PUBLIC_BE_SERVER_URL || '';
+
+// 회원 토큰과 로그인 리다이렉트를 사용하지 않는다.
+async function request(path, signal, options = {}) {
+    const response = await fetch(SERVER + path, {
+        ...options,
+        credentials: 'include',
+        cache: 'no-store',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10000)])
+    });
+    if (response.status === 401) throw new Error('게스트 이용 시간이 끝났어요. 다시 연결해 주세요.');
+    if (!response.ok) throw new Error('서버에 연결할 수 없어요.');
+    const result = await response.json();
+    if (result?.isSuccess !== true || !result.data) throw new Error('정보를 불러오지 못했어요.');
+    return result.data;
+}
+
+export async function getGuest(signal) {
+    const guest = await request('/guest/session', signal, {
+        method: 'POST',
+        headers: { 'X-ON-Guest': '1' }
+    });
+    if (!guest.guestId || !guest.nickname) throw new Error('게스트 정보를 확인할 수 없어요.');
+    return guest;
+}
+
+export async function getPublicRoom(signal, roomId) {
+    const { rooms } = await request('/room?page=1&size=6', signal);
+    const room = rooms?.find(item => item.roomId && (!roomId || item.roomId === roomId));
+    if (!room) throw new Error('지금은 열려 있는 자습실이 없어요.');
+    return room;
+}
