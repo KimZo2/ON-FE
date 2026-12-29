@@ -36,7 +36,7 @@
     background-image: url('/plaza/study.webp');
 }
 
-.header, .header h1, .profile, .panel, .sign, .status, .primary, .back {
+.header, .header h1, .profile, .panel, .status, .primary, .back {
     display: flex;
     align-items: center;
     gap: 1rem;
@@ -49,7 +49,7 @@
     pointer-events: none;
 }
 
-.header h1, .profile, .panel, .sign {
+.header h1, .profile, .panel {
     background: var(--paper);
     border-radius: 1.4rem;
     box-shadow: var(--shadow);
@@ -57,13 +57,10 @@
     pointer-events: auto;
 }
 
-.header h1, .sign {
+.header h1 {
     background: var(--ink);
     color: var(--paper);
     font-size: 2rem;
-}
-
-.header h1 {
     min-height: 6rem;
     padding: .8rem 2.3rem .8rem 1.8rem;
     gap: 1.8rem;
@@ -105,28 +102,13 @@
     object-fit: contain;
 }
 
-.sign {
-    position: absolute;
-    bottom: 62%;
-    left: var(--anchor);
-    transform: translateX(-50%);
-    min-height: 6.4rem;
-    padding: 1rem 2rem;
-    gap: 1.5rem;
-    font-size: 2.2rem;
-    transition: bottom 180ms;
-}
-
-.sign:hover { bottom: 62.5%; }
-.sign svg:first-child { color: var(--lemon); }
-
-.sign::after, .character span::after {
+.character span::after {
     position: absolute;
     content: '';
-    bottom: -.65rem;
+    bottom: -.4rem;
     left: 50%;
-    width: 1.45rem;
-    height: 1.45rem;
+    width: 1rem;
+    height: 1rem;
     transform: translateX(-50%) rotate(45deg);
     background: inherit;
     border-radius: .2rem;
@@ -167,12 +149,6 @@
     border-radius: .9rem;
     font-weight: 800;
     box-shadow: var(--shadow);
-}
-
-.character span::after {
-    bottom: -.4rem;
-    width: 1rem;
-    height: 1rem;
 }
 
 .panel {
@@ -230,7 +206,6 @@
     .brand { font-size: 2rem; padding-right: .9rem; }
     .brand::before, .brand::after { right: 1rem; }
     .character { left: 34%; }
-    .sign { min-height: 5.6rem; font-size: 1.9rem; }
     .panel {
         bottom: max(1.6rem, env(safe-area-inset-bottom));
         width: calc(100% - 3.2rem);
@@ -251,55 +226,7 @@
     .panel { bottom: 1rem; padding: .6rem; }
     .primary, .back { height: 4rem; }
     .status { min-height: 3.4rem; }
-    .sign { min-height: 4.4rem; font-size: 1.6rem; }
     .character { bottom: 22%; gap: .5rem; }
     .character span { display: none; }
     .character img { width: 12dvh; }
-}
-
-.login {
-    pointer-events: auto;
-    padding: 1.2rem 1.8rem;
-    background: var(--paper);
-    border-radius: 1.4rem;
-    box-shadow: var(--shadow);
-    font-weight: 700;
-}
-
-.welcome {
-    position: absolute;
-    bottom: max(7dvh, env(safe-area-inset-bottom));
-    left: 50%;
-    transform: translateX(-50%);
-    width: min(46rem, 100% - 3.2rem);
-    padding: 2.6rem;
-    border-radius: 1.6rem;
-    background: var(--paper);
-    box-shadow: var(--shadow);
-    text-align: center;
-}
-
-.welcome img {
-    position: absolute;
-    bottom: 100%;
-    left: 50%;
-    transform: translateX(-50%) translateY(4%);
-    width: min(11rem, 14dvh);
-}
-
-.welcome h2 {
-    font-weight: 800;
-    font-size: clamp(1.9rem, 5.6vw, 2.7rem);
-    margin-bottom: 1.8rem;
-}
-
-.welcome .primary {
-    font-size: 1.8rem;
-    font-weight: 700;
-}
-
-@media (max-width: 620px), (max-height: 480px) {
-    .welcome { padding: 1.8rem; }
-    .welcome h2 { margin-bottom: 1.2rem; }
-    .login { font-size: 1.5rem; }
 }
