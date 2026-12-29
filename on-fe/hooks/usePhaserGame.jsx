@@ -78,7 +78,7 @@ export default function usePhaserGame(userId, playerName, roomId, onGameReady, o
         return () => {
             destroyGame();
         };
-    }, [destroyGame]);
+    }, [destroyGame, roomId]);
 
     // 컨테이너가 변경되면 게임 초기화
     useEffect(() => {

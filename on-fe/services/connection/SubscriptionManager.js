@@ -16,12 +16,13 @@ export class SubscriptionManager {
 
         try {
             const wrappedCallback = (message) => {
+                let data;
                 try {
-                    const data = JSON.parse(message.body);
-                    handler(data);
-                } catch (error) {
-                    handler(message.body);
+                    data = JSON.parse(message.body);
+                } catch {
+                    data = message.body;
                 }
+                handler(data);
             };
 
             const subscription = stompClient.subscribe(topic, wrappedCallback, headers);
@@ -47,10 +48,10 @@ export class SubscriptionManager {
         }
     }
 
-    unsubscribeAll() {
+    unsubscribeAll(connected = true) {
         this.subscriptions.forEach((subscription, topic) => {
             try {
-                subscription.unsubscribe();
+                if (connected) subscription.unsubscribe();
             } catch (error) {
                 console.warn(`Error unsubscribing from ${topic}:`, error);
             }

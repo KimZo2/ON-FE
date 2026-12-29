@@ -6,6 +6,7 @@ const initialState = {
   nickname: '',
   avatar: 0,
   loginStatus: false,
+  authStatus: 'idle',
   status: 'idle', // idle | loading | ready | error
 };
 
@@ -26,6 +27,7 @@ export const useUserStore = create((set, get) => ({
         userService.getCharacterInfo(),
       ]);
 
+      if (!myInfo.memberId || !characterInfo.nickname) throw new Error('회원 정보를 확인할 수 없어요.');
       set({
         memberId: myInfo.memberId,
         nickname: characterInfo.nickname,
@@ -43,10 +45,10 @@ export const useUserStore = create((set, get) => ({
   },
 
   setLoginStatus: (loginStatus) => {
-    set({ loginStatus });
+    set(loginStatus ? { loginStatus } : { ...initialState, authStatus: get().authStatus });
   },
 
   setAuthStatus: (status) => {
-    set({ status });
+    set({ authStatus: status });
   },
 }));

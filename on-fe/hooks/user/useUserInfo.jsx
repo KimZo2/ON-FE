@@ -9,15 +9,10 @@ const useUserInfo = () => {
     const fetchUser = useUserStore(state => state.fetchUser);
 
     useEffect(() => {
-    if (isLoggedIn() && (status === 'idle' || status === 'error')) {
-      fetchUser();
-    }
-  }, [status, fetchUser]);
+        if (isLoggedIn() && status === 'idle') fetchUser();
+    }, [status, fetchUser]);
 
-    return {
-    memberId,
-    nickname
-  };
+    return { memberId, nickname, status, fetchUser };
 }
 
 export default useUserInfo
