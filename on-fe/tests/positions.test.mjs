@@ -1,0 +1,213 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { RoomPositions } from '../services/connection/RoomPositions.js';
+import { StompConnectionManager } from '../services/connection/StompConnectionManager.js';
+import { enterPublicRoom } from '../apis/client/guestService.js';
+
+const me = {
+    userId: 'me', nickname: '나', avatar: 1, x: 2200, y: 536, direction: 'left',
+    seq: 62, isMoving: false, jumping: false, version: 74
+};
+const other = { ...me, userId: 'other', seq: 1, avatar: 2 };
+const snapshot = '/user/queue/pos-snapshot';
+const ack = '/user/queue/move-ack';
+const pos = '/topic/room/A/pos';
+const left = '/topic/room/A/leave';
+
+async function setup(t, guest = true) {
+    const handlers = new Map(), sends = [], errors = [], events = [];
+    const connection = new StompConnectionManager({
+        guest,
+        createClient: () => ({
+            connected: false,
+            activate() { this.connected = true; this.onConnect(); },
+            deactivate() { this.connected = false; },
+            subscribe(topic, handler) {
+                handlers.set(topic, handler);
+                return { unsubscribe: () => handlers.delete(topic) };
+            },
+            publish(frame) {
+                sends.push({ to: frame.destination, body: JSON.parse(frame.body) });
+            }
+        })
+    });
+    if (!guest) t.mock.method(connection, 'authHeaders', () => ({}));
+    t.after(() => connection.detach());
+    const send = (topic, data) => handlers.get(topic)({ body: JSON.stringify(data) });
+    const fail = error => {
+        errors.push(error);
+        connection.detach();
+    };
+    await connection.connect(fail);
+    const joining = connection.joinRoom('A', 'me');
+    send('/user/queue/join', { roomId: 'A', userId: 'me', message: 'ALREADY' });
+    await joining;
+    const positions = new RoomPositions(connection, 'me', fail);
+    const ready = positions.sync({
+        update: values => events.push(...values),
+        message: value => events.push(value),
+        leave: value => events.push(value)
+    });
+    return { connection, positions, ready, send, handlers, sends, events, errors };
+}
+
+test('회원 새 탭은 현재 방의 위치와 62를 복원하기 전까지 움직이지 않고 63부터 이동한다', async t => {
+    const { positions, ready, handlers, sends, send } = await setup(t, false);
+    assert.deepEqual([...handlers.keys()], [pos, '/topic/room/A/msg', left, ack, snapshot]);
+    assert.deepEqual(sends.map(e => e.to), ['/app/room/A/join', '/app/room/A/sync']);
+    send(snapshot, { roomId: 'B', positions: [me] });
+    positions.move(me, 0);
+    assert.equal(sends.length, 2);
+    send(snapshot, { roomId: 'A', positions: [me] });
+    await ready;
+    assert.deepEqual(positions.players.get('me'), me);
+    assert.equal(handlers.has(snapshot), false);
+    const moving = { ...me, x: 2196, isMoving: true };
+    positions.move(moving, 10);
+    positions.move(moving, 80);
+    positions.move(moving, 110);
+    positions.move({ ...moving, isMoving: false }, 112);
+    positions.move({ ...moving, isMoving: false }, 115);
+    assert.deepEqual(sends.slice(2).map(e => e.body.seq), [63, 64, 65]);
+    assert.deepEqual(sends[2].body, { x: 2196, y: 536, seq: 63, direction: 'left', isMoving: true, jumping: false });
+    assert.equal(sends.at(-1).body.isMoving, false);
+});
+
+test('조회 중 도착한 위치와 퇴장은 오래된 스냅샷보다 우선하고 재입장은 새 버전만 반영한다', async t => {
+    const { positions, ready, send, events } = await setup(t);
+    send(pos, { roomId: 'A', updates: [{ ...me, seq: 63, version: 75 }] });
+    send(left, { userId: 'other', reason: 'LEFT', version: 76 });
+    send(snapshot, { roomId: 'A', positions: [me, other] });
+    await ready;
+    assert.equal(positions.seq, 63);
+    assert.equal(positions.players.size, 1);
+    send(pos, { roomId: 'B', updates: [{ ...other, version: 90 }] });
+    send(pos, { roomId: 'A', updates: [other, { ...other, version: 76 }] });
+    assert.equal(positions.players.size, 1);
+    const back = { ...other, seq: 0, version: 77 };
+    send(pos, { roomId: 'A', updates: [back, back] });
+    send(left, { userId: 'other', version: 76 });
+    assert.deepEqual(events, [{ userId: 'other', reason: 'LEFT', version: 76 }, back]);
+    assert.deepEqual(positions.players.get('other'), back);
+});
+
+test('정지 점프와 이동 중 착지를 즉시 전송하고 기존 성공 순번으로 온 거절도 처리한다', async t => {
+    const { positions, ready, send, sends, errors } = await setup(t);
+    send(snapshot, { roomId: 'A', positions: [me] });
+    await ready;
+    positions.move({ ...me, jumping: true }, 0);
+    send(ack, { ok: true, appliedSeq: 63 });
+    positions.move({ ...me, jumping: true, isMoving: true }, 18);
+    positions.move({ ...me, isMoving: true }, 48);
+    assert.deepEqual(sends.slice(2).map(e => e.body.jumping), [true, true, false]);
+    send(ack, { ok: false, code: 'STALE', appliedSeq: 63 });
+    positions.move(me, 90);
+    assert.equal(errors.length, 1);
+    assert.equal(sends.length, 5);
+});
+
+test('새로고침은 퇴장을 보내지 않고 이전 이동·구독·지연 응답을 차단한다', async t => {
+    const { positions, ready, connection, handlers, send, sends, errors } = await setup(t);
+    send(snapshot, { roomId: 'A', positions: [me] });
+    await ready;
+    const delayed = handlers.get(pos);
+    connection.detach();
+    assert.equal(handlers.size, 0);
+    await connection.connect();
+    delayed({ body: JSON.stringify({ roomId: 'A', updates: [other] }) });
+    positions.move(me);
+    assert.equal(positions.players.size, 1);
+    assert.equal(sends.length, 2);
+    assert.equal(errors.length, 0);
+});
+
+test('게스트 위치 누락은 실패하고 최초 위치가 없는 회원만 시작 좌표를 전송한다', async t => {
+    const guest = await setup(t);
+    guest.send(snapshot, { roomId: 'A', positions: [other] });
+    await assert.rejects(guest.ready, /내 위치/);
+    const member = await setup(t, false);
+    member.send(snapshot, { roomId: 'A', positions: [] });
+    await member.ready;
+    member.positions.move({ ...me, x: 400, y: 480 });
+    assert.equal(member.sends.at(-1).body.seq, 1);
+});
+
+test('전체 위치 응답이 유실되면 입력을 막고 재연결을 안내한다', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { positions, ready, sends } = await setup(t);
+    t.mock.timers.tick(10000);
+    await assert.rejects(ready, /다시 연결/);
+    positions.move(me);
+    assert.equal(sends.length, 2);
+});
+
+test('자동 입장만 FULL 뒤 목록을 다시 읽고 다른 빈 방에 한 번 더 요청한다', async t => {
+    let calls = 0;
+    const attempts = [];
+    const signal = new AbortController().signal;
+    const rooms = ['A', 'B', 'C'].map(roomId => ({ roomId, roomCurrentPersonCnt: 39, roomMaximumPersonCnt: 40 }));
+    t.mock.method(globalThis, 'fetch', async () => {
+        calls++;
+        return Response.json({ isSuccess: true, data: { rooms } });
+    });
+    const join = async room => {
+        attempts.push(room.roomId);
+        if (room.roomId !== 'B') throw Object.assign(new Error('만석'), { code: 'FULL' });
+    };
+    const next = await enterPublicRoom(signal, 'A', true, join);
+    assert.equal(next.roomId, 'B');
+    assert.equal(calls, 2);
+    await assert.rejects(enterPublicRoom(signal, 'C', false, join), /만석/);
+    assert.equal(calls, 3);
+    rooms[1].roomCurrentPersonCnt = 40;
+    await assert.rejects(enterPublicRoom(signal, 'A', true, join), /만석/);
+    assert.equal(calls, 5);
+    assert.deepEqual(attempts, ['A', 'B', 'C', 'A', 'C']);
+    await assert.rejects(enterPublicRoom(signal, 'A', true, async () => { throw new Error('연결 실패'); }), /연결 실패/);
+    assert.equal(calls, 6);
+});
+
+test('RATE_LIMIT 한 건은 연결을 유지하고 기다리는 중의 마지막 정지만 새 순번으로 재시도한다', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { positions, ready, send, sends, errors } = await setup(t);
+    send(snapshot, { roomId: 'A', positions: [me] });
+    await ready;
+    positions.move({ ...me, isMoving: true }, 0);
+    const limit = { ok: false, appliedSeq: 62, code: 'RATE_LIMIT' };
+    send(ack, limit);
+    send(ack, limit);
+    positions.move({ ...me, x: 2220, isMoving: true, jumping: true }, 110);
+    positions.move({ ...me, x: 2223 }, 132);
+    t.mock.timers.tick(160);
+    assert.equal(sends.length, 4);
+    assert.deepEqual(sends.at(-1).body, { x: 2223, y: 536, isMoving: false, jumping: false, direction: 'left', seq: 64 });
+    send(ack, { ok: true, appliedSeq: 64 });
+    t.mock.timers.tick(5000);
+    assert.equal(sends.length, 4);
+    assert.equal(errors.length, 0);
+    assert.ok(positions.ready);
+});
+
+test('RATE_LIMIT이 반복돼도 재시도는 세 번뿐이고 교체한 연결의 타이머는 이동을 보내지 않는다', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const limit = { ok: false, code: 'RATE_LIMIT', appliedSeq: 62 };
+    for (const close of [true, false]) {
+        const { positions, ready, connection, send, sends, errors } = await setup(t);
+        send(snapshot, { roomId: 'A', positions: [me] });
+        await ready;
+        positions.move(me);
+        send(ack, limit);
+        if (close) {
+            connection.detach();
+            await connection.connect();
+        } else {
+            for (const delay of [160, 400, 800]) {
+                t.mock.timers.tick(delay);
+                send(ack, limit);
+            }
+        }
+        t.mock.timers.tick(60000);
+        assert.equal(errors.length, close ? 0 : 1);
+        assert.equal(sends.length, close ? 3 : 6);
+    }
+});

@@ -1,23 +1,31 @@
-import { useEffect, useState } from 'react';
-import { getGuest, getPublicRoom } from '@/apis/client/guestService';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { enterPublicRoom, getGuest, getPublicRooms } from '@/apis/client/guestService';
 import { StompConnectionManager } from '@/services/connection/StompConnectionManager';
+import { RoomPositions } from '@/services/connection/RoomPositions';
 import API from '@/constants/API';
 
-const initial = { guest: null, room: null, joined: false, error: '' };
+const initial = { guest: null, room: null, rooms: [], positions: null, error: '' };
 
-export function usePublicRoom(roomId) {
+export function usePublicRoom(roomId, automatic) {
     const [state, setState] = useState(initial);
     const [attempt, setAttempt] = useState(0);
     const retry = () => setAttempt(value => value + 1);
+    const destination = useRef({ roomId, automatic });
+    const refresh = useRef(null);
+    const exit = useRef(null);
+    const leave = useCallback(() => exit.current?.(), []);
 
     useEffect(() => {
         const controller = new AbortController();
         const { signal } = controller;
         const connection = new StompConnectionManager({ guest: true });
         let revision = 0;
-        let available = false;
 
         const close = () => {
+            controller.abort();
+            connection.detach();
+        };
+        exit.current = () => {
             controller.abort();
             connection.disconnect();
         };
@@ -28,31 +36,18 @@ export function usePublicRoom(roomId) {
             const message = error.name === 'TimeoutError' ? '응답이 늦어지고 있어요.'
                 : error instanceof TypeError || error instanceof SyntaxError ? '서버에 연결할 수 없어요.'
                 : error.message;
-            setState(previous => ({ ...previous, joined: false, error: message }));
+            setState(previous => ({ ...previous, positions: null, error: message }));
         };
 
-        // 이전 조회 결과가 더 최근에 받은 인원 방송을 덮어쓰지 않게 한다.
-        const refresh = async () => {
+        const refreshList = async () => {
             const request = ++revision;
             try {
-                const room = await getPublicRoom(signal, roomId);
-                if (request === revision && !signal.aborted) setState(previous => ({ ...previous, room }));
+                const rooms = await getPublicRooms(signal);
+                if (request !== revision || signal.aborted) return;
+                setState(previous => ({ ...previous, rooms, room: rooms[0] }));
             } catch (error) {
                 if (request === revision) fail(error);
             }
-        };
-
-        const updateCount = event => {
-            if (signal.aborted || (event?.roomId && event.roomId !== roomId)) return;
-            if (event?.count == null || !Number.isInteger(Number(event.count))) {
-                refresh();
-                return;
-            }
-            revision++;
-            setState(previous => ({
-                ...previous,
-                room: { ...previous.room, roomCurrentPersonCnt: Number(event.count) }
-            }));
         };
 
         const start = async () => {
@@ -60,31 +55,49 @@ export function usePublicRoom(roomId) {
             const guest = await getGuest(signal);
             if (signal.aborted) return;
             setState({ ...initial, guest });
-            const room = await getPublicRoom(signal, roomId);
-            if (signal.aborted) return;
-            setState({ ...initial, guest, room });
-            if (roomId) {
-                await connection.connect(fail);
-                if (signal.aborted) return;
-                const response = await connection.joinRoom(roomId, guest.guestId);
-                if (signal.aborted) return;
-                const { TOPIC_MSG, TOPIC_LEAVE, TOPIC_EXPIRATION } = API.METAVERSE;
-                connection.subscribe(TOPIC_MSG(roomId), updateCount);
-                connection.subscribe(TOPIC_LEAVE(roomId), updateCount);
-                connection.subscribe(TOPIC_EXPIRATION(roomId), () => fail(new Error('자습실 이용 시간이 끝났어요.')));
-                setState(previous => ({ ...previous, joined: true }));
-                if (response.count != null) updateCount(response);
-                // 승인과 방 구독 사이에 바뀐 인원도 확인한다.
-                refresh();
+            if (!roomId) {
+                refresh.current = refreshList;
+                return refreshList();
             }
-            available = true;
+
+            const target = destination.current;
+            const room = await enterPublicRoom(signal, target.roomId, target.automatic, async candidate => {
+                signal.throwIfAborted();
+                setState({ ...initial, guest, room: candidate });
+                await connection.connect(fail);
+                signal.throwIfAborted();
+                await connection.joinRoom(candidate.roomId, guest.guestId);
+            });
+            if (signal.aborted) return;
+            // 재접속과 새로고침은 처음 승인받은 방에만 연결한다.
+            destination.current = { roomId: room.roomId, automatic: false };
+            if (target.automatic) window.history.replaceState(null, '', '/plaza/' + encodeURIComponent(room.roomId));
+            const positions = new RoomPositions(connection, guest.guestId, fail);
+            let lastCount;
+            const count = () => {
+                if (!positions.ready || signal.aborted) return;
+                const size = positions.players.size;
+                if (lastCount === size) return;
+                lastCount = size;
+                setState(prev => ({ ...prev, room: { ...room, roomCurrentPersonCnt: size } }));
+            };
+            connection.subscribe(API.METAVERSE.TOPIC_EXPIRATION(room.roomId),
+                () => fail(new Error('자습실 이용 시간이 끝났어요.')));
+            await positions.sync({ message: count, update: count, leave: count });
+            if (!signal.aborted) {
+                lastCount = positions.players.size;
+                setState({ ...initial, guest, room: { ...room, roomCurrentPersonCnt: lastCount }, positions });
+            }
         };
 
         const restore = event => {
-            if (event.persisted) retry();
+            if (!event.persisted) return;
+            // 이전 탭이 돌아왔다고 새 탭의 연결을 자동으로 다시 가져오지 않는다.
+            if (roomId) setState(prev => ({ ...prev, positions: null, error: '방에 다시 연결해 주세요.' }));
+            else retry();
         };
         const onVisibility = () => {
-            if (available && !signal.aborted && !document.hidden) refresh();
+            if (!signal.aborted && !document.hidden) refresh.current?.();
         };
         start().catch(fail);
         window.addEventListener('pagehide', close);
@@ -94,9 +107,11 @@ export function usePublicRoom(roomId) {
             window.removeEventListener('pagehide', close);
             window.removeEventListener('pageshow', restore);
             document.removeEventListener('visibilitychange', onVisibility);
-            close();
+            refresh.current = null;
+            exit.current();
+            exit.current = null;
         };
     }, [roomId, attempt]);
 
-    return { ...state, retry };
+    return { ...state, retry, leave, refreshRooms: () => refresh.current?.() };
 }

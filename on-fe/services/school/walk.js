@@ -1,0 +1,184 @@
+import { advance, movementCodes } from '../plaza/movement.js';
+import { LOUNGE, STUDY, WALL, WIDTH, HEIGHT, pathTo, walkable } from './plan.js';
+import { camera, floorPoint, paint } from './view.js';
+import { makeBackdrop } from './art.js';
+
+export function mountSchool(canvas, positions, assets, name, onChange) {
+    const hero = { ...positions.players.get(positions.userId), me: true, isMoving: false, jumping: false };
+    if (!walkable(hero.x, hero.y)) throw new Error('복원된 위치를 확인할 수 없어요.');
+    const background = makeBackdrop(assets, name);
+    const ctx = canvas.getContext('2d');
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const keys = new Set();
+    const others = new Map();
+    let path = [];
+    let frame, view, width, height, dpr;
+    let previous = performance.now();
+    let zoom = 1;
+    let overview = false;
+    let dirty = true;
+    let lounge = hero.x < WALL;
+
+    const status = () => onChange({ lounge, overview, zoom });
+    const resize = () => {
+        width = canvas.clientWidth;
+        height = canvas.clientHeight;
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+        dirty = true;
+    };
+
+    // 보간 좌표는 그림에만 사용한다. 서버가 보내 온 좌표와 순번은 원본 그대로 유지한다.
+    function interpolate(now) {
+        for (const id of others.keys()) {
+            if (!positions.players.has(id)) {
+                others.delete(id);
+                dirty = true;
+            }
+        }
+        for (const [id, target] of positions.players) {
+            if (id === hero.userId) continue;
+            let actor = others.get(id);
+            if (target !== actor?.target) {
+                actor = {
+                    ...target, target, start: now,
+                    fromX: actor?.x ?? target.x, fromY: actor?.y ?? target.y,
+                    jumpStart: target.jumping ? actor?.jumpStart ?? now : null,
+                    settled: false
+                };
+                others.set(id, actor);
+            }
+            if (actor.settled && !actor.jumping && !actor.isMoving) continue;
+            const t = reduced.matches ? 1 : Math.min(1, (now - actor.start) / 95);
+            actor.x = actor.fromX + (target.x - actor.fromX) * t;
+            actor.y = actor.fromY + (target.y - actor.fromY) * t;
+            actor.settled = t === 1;
+            dirty = true;
+        }
+    }
+
+    function tick(now) {
+        const dt = Math.max(0, Math.min(50, now - previous)) / 1000;
+        previous = now;
+        const { x, y, isMoving, jumping } = hero;
+        if (jumping && now - hero.jumpStart >= 480) {
+            hero.jumping = false;
+            hero.jumpStart = null;
+        }
+        if (path.length || keys.size) advance(hero, keys, path, dt * 258, walkable);
+        const dx = hero.x - x, dy = hero.y - y;
+        if (dx || dy) {
+            hero.direction = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+            if (lounge !== (hero.x < WALL)) {
+                lounge = !lounge;
+                status();
+            }
+        }
+        hero.isMoving = Boolean((dx || dy) && (keys.size || path.length));
+        if (dx || dy || isMoving || jumping !== hero.jumping) positions.move(hero, now);
+        interpolate(now);
+        if (dirty || dx || dy || isMoving || jumping) {
+            view = camera(hero, width, height, zoom, overview);
+            paint(ctx, background, assets, view, dpr, [hero, ...others.values()], path, overview, now, reduced.matches);
+            dirty = false;
+        }
+        frame = requestAnimationFrame(tick);
+    }
+
+    const stop = () => {
+        keys.clear();
+        path = [];
+        if (hero.isMoving || hero.jumping) {
+            hero.isMoving = hero.jumping = false;
+            hero.jumpStart = null;
+            positions.move(hero);
+        }
+        dirty = true;
+    };
+    const focus = () => canvas.focus({ preventScroll: true });
+    const go = target => {
+        focus();
+        keys.clear();
+        path = pathTo(hero, target);
+        overview = false;
+        dirty = true;
+        status();
+    };
+    const tap = event => {
+        if (!view) return;
+        const rect = canvas.getBoundingClientRect();
+        const point = floorPoint(view, event.clientX - rect.left, event.clientY - rect.top);
+        if (point.x < 0 || point.y < 0 || point.x >= WIDTH || point.y >= HEIGHT) return;
+        if (Math.abs(point.x - WALL) < 100 && Math.abs(point.y - 225) < 28) {
+            go(point.x < WALL ? LOUNGE : STUDY);
+        } else go(point);
+    };
+    const jump = () => {
+        focus();
+        if (hero.jumping || overview) return;
+        hero.jumpStart = performance.now();
+        hero.jumping = true;
+        positions.move(hero);
+        dirty = true;
+    };
+    const toggleMap = () => {
+        focus();
+        stop();
+        overview = !overview;
+        status();
+    };
+    const keyDown = event => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+        const code = event.code;
+        if (code === 'KeyM' || (code === 'Escape' && overview)) {
+            if (!event.repeat) toggleMap();
+        } else if (!overview && code === 'Space' && !event.target.closest?.('a,button')) {
+            event.preventDefault();
+            if (!event.repeat) jump();
+        } else if (!overview && movementCodes.has(code)) {
+            event.preventDefault();
+            if (event.repeat) return;
+            focus();
+            keys.add(code);
+            path = [];
+            dirty = true;
+        }
+    };
+    const keyUp = event => {
+        if (keys.delete(event.code) && !keys.size && hero.isMoving) {
+            hero.isMoving = false;
+            positions.move(hero);
+            dirty = true;
+        }
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(canvas);
+    resize();
+    status();
+    canvas.addEventListener('click', tap);
+    window.addEventListener('keydown', keyDown);
+    window.addEventListener('keyup', keyUp);
+    window.addEventListener('blur', stop);
+    document.addEventListener('visibilitychange', stop);
+    tick(previous);
+    return {
+        jump, toggleMap,
+        cross: () => go(lounge ? STUDY : LOUNGE),
+        scale(delta) {
+            focus();
+            zoom = Math.min(2, Math.max(1, zoom + delta));
+            dirty = true;
+            status();
+        },
+        destroy() {
+            cancelAnimationFrame(frame);
+            observer.disconnect();
+            canvas.removeEventListener('click', tap);
+            window.removeEventListener('keydown', keyDown);
+            window.removeEventListener('keyup', keyUp);
+            window.removeEventListener('blur', stop);
+            document.removeEventListener('visibilitychange', stop);
+        }
+    };
+}

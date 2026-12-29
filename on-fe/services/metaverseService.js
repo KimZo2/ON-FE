@@ -3,13 +3,7 @@ import { MetaverseEventManager } from './metaverse/MetaverseEventManager';
 import { PlayerManager } from './metaverse/PlayerManager';
 import { GameEventBus } from '../phaser/game/GameEventBus';
 import API from '../constants/API';
-
-const DEFAULT_PLAYER_SPAWN = {
-    x: 400,
-    y: 480,
-    direction: 'down',
-    isMoving: false
-};
+import { RoomPositions } from './connection/RoomPositions';
 
 class MetaverseService {
     constructor() {
@@ -21,14 +15,14 @@ class MetaverseService {
         this.roomNotificationCallback = null;
         this.roomExpirationCallback = null;
         this.currentRoomId = null;
-        this.sequenceNumber = 0;
-        this.initialSyncRequested = false;
+        this.positions = null;
         this.currentOnlineCount = 0;
         this.chatSubscriptionTopic = null;
         this.roomJoinTimestamp = null;
     }
 
     initialize(onClose) {
+        this.onClose = onClose;
         return this.connectionManager.connect(onClose);
     }
 
@@ -42,44 +36,7 @@ class MetaverseService {
         this.roomJoinTimestamp = Date.now();
         this.playerManager.setCurrentPlayer(playerData.id, { ...playerData, userId: playerData.id });
         this._updateOnlineCount(this._normalizeCount(response.count) ?? 1);
-        this.setupRoomSubscriptions();
         this.subscribeChatChannel();
-    }
-
-    setupRoomSubscriptions() {
-        // 개인 위치 스냅샷 구독
-        this.connectionManager.subscribe(API.METAVERSE.QUEUE_POS_SNAPSHOT, (snapshot) => {
-            GameEventBus.updateAllPlayers(snapshot);
-        });
-
-        // 이동 확인 구독 (선택적) - 현재 GameEventBus에서는 처리하지 않음
-        this.connectionManager.subscribe(API.METAVERSE.QUEUE_MOVE_ACK, (ack) => {
-            // 필요시 GameEventBus 이벤트 추가
-        });
-
-        // 방 브로드캐스트 구독
-        this.connectionManager.subscribe(API.METAVERSE.TOPIC_POS(this.currentRoomId), (data) => {
-            // updates 배열이 있으면 snapshot 데이터로 처리
-            if (data.updates && Array.isArray(data.updates)) {
-                const enrichedSnapshot = this._enrichSnapshotPayload(data);
-                GameEventBus.updateAllPlayers(enrichedSnapshot);
-            } else {
-                // 개별 플레이어 데이터로 처리
-                const enrichedPlayer = this._enrichPlayerPayload(data);
-                GameEventBus.updatePlayer(enrichedPlayer);
-            }
-        });
-
-        // 방 메시지 구독 (새 플레이어 입장/퇴장 알림)
-        this.connectionManager.subscribe(API.METAVERSE.TOPIC_MSG(this.currentRoomId), (messageData) => {
-            this.handleRoomMessage(messageData);
-        });
-
-        // 방 퇴장 브로드캐스트 구독
-        this.connectionManager.subscribe(API.METAVERSE.TOPIC_LEAVE(this.currentRoomId), (leaveData) => {
-            this._handlePlayerLeave(leaveData);
-        });
-
         // 방 종료 10분전 알람 구독
         this.connectionManager.subscribe(API.METAVERSE.TOPIC_NOTIFICATION(this.currentRoomId), (notificationData) => {
             this._handleRoomNotification(notificationData);
@@ -89,35 +46,19 @@ class MetaverseService {
         this.connectionManager.subscribe(API.METAVERSE.TOPIC_EXPIRATION(this.currentRoomId), (expirationData) => {
             this._handleRoomExpiration(expirationData);
         });
-    }
 
-    // 방 메시지 처리 (새 사용자 입장 알림)
-    handleRoomMessage(messageData) {
-        const { roomId, message, count, userId, nickName } = messageData;
-        if (roomId && roomId !== this.currentRoomId) return;
-        const normalizedCount = this._normalizeCount(count);
-
-        switch (message) {
-            case 'OK':
-            case 'JOIN': {
-                this._registerJoinedPlayer(userId, nickName || null);
-                const nextCount = normalizedCount ?? this.currentOnlineCount + 1;
-                this._updateOnlineCount(Math.max(0, nextCount));
-                // 동기화 요청하여 새로운 플레이어 정보 가져오기
-                this.requestSync();
-                break;
+        this.positions = new RoomPositions(this.connectionManager, playerData.id, this.onClose);
+        await this.positions.sync({
+            message: data => {
+                const count = this._normalizeCount(data.count);
+                if (count !== null) this._updateOnlineCount(count);
+            },
+            update: updates => GameEventBus.updateAllPlayers({ updates }),
+            leave: data => {
+                GameEventBus.removePlayer(data.userId);
+                this._updateOnlineCount(this._normalizeCount(data.count) ?? Math.max(0, this.currentOnlineCount - 1));
             }
-            case 'ALREADY': {
-                if (normalizedCount !== null) {
-                    this._updateOnlineCount(normalizedCount);
-                }
-                this._registerJoinedPlayer(userId, nickName || null);
-                this.requestSync();
-                break;
-            }
-            default:
-                break;
-        }
+        });
     }
 
     subscribeChatChannel() {
@@ -171,79 +112,6 @@ class MetaverseService {
             });
     }
 
-    _registerJoinedPlayer(userId, nickName) {
-        if (!userId) {
-            return;
-        }
-
-        const currentPlayer = this.playerManager.getCurrentPlayer?.();
-
-        if (currentPlayer && currentPlayer.userId === userId) {
-            return;
-        }
-
-        const existingPlayer = this.playerManager.getPlayer?.(userId);
-        if (existingPlayer) {
-            const nextNickName = nickName || existingPlayer.nickName;
-
-            if (nickName && existingPlayer.nickName !== nickName) {
-                const updatedPlayer = {
-                    ...existingPlayer,
-                    nickName: nextNickName
-                };
-
-                this.playerManager.addPlayer(updatedPlayer);
-
-                if (GameEventBus && typeof GameEventBus.updatePlayer === 'function') {
-                    GameEventBus.updatePlayer(updatedPlayer);
-                }
-            }
-            
-            this.playerManager.updatePlayerStatus?.(userId, 'online');
-            return;
-        }
-
-        try {
-            const playerState = {
-                userId,
-                nickName: nickName || 'Unknown',
-                ...DEFAULT_PLAYER_SPAWN
-            };
-
-            const newPlayer = this.playerManager.addPlayer(playerState);
-
-            if (newPlayer && GameEventBus && typeof GameEventBus.addPlayer === 'function') {
-                GameEventBus.addPlayer(newPlayer);
-            }
-        } catch (error) {
-            console.warn('Failed to register joined player:', error);
-        }
-    }
-
-    _handlePlayerLeave(payload = {}) {
-        const { userId, reason } = payload;
-        const targetUserId = userId;
-
-        if (!targetUserId) {
-            console.warn('Received player leave message without identifiable userId', payload);
-            return;
-        }
-
-        this.playerManager.removePlayer(targetUserId);
-
-        // Phaser 씬에서 해당 플레이어 제거
-        if (GameEventBus && typeof GameEventBus.removePlayer === 'function') {
-            GameEventBus.removePlayer(targetUserId);
-        }
-
-        if (reason) {
-            console.info(`Player ${targetUserId} left room (${reason})`);
-        }
-
-        const nextCount = this._normalizeCount(payload.count) ?? Math.max(0, this.currentOnlineCount - 1);
-        this._updateOnlineCount(nextCount);
-    }
-
     // 방 종료 10분전 알람 처리
     _handleRoomNotification(notificationData) {
         try {
@@ -282,87 +150,26 @@ class MetaverseService {
         }
     }
 
-    // 내부용 동기화 요청
-    requestSync() {
-        if (!this.currentRoomId) return;
-
-        this.connectionManager.publish(API.METAVERSE.SYNC(this.currentRoomId), {});
-    }
-
-    // Scene 준비 완료 시 초기 위치 전송 및 동기화
+    // 서버의 최초 위치 조회가 끝난 후에만 Phaser를 만든다.
     handleSceneReady(scene) {
-        if (!this.currentRoomId || !this.connectionManager?.isStompConnected?.()) {
-            return;
+        const positions = this.positions;
+        if (!positions?.ready || scene.roomId !== this.currentRoomId || scene.userId !== positions.userId) return;
+        const me = positions.players.get(scene.userId);
+        const sprite = scene.currentPlayer;
+        if (me) {
+            sprite.body.reset(me.x, me.y);
+            sprite.lastDirection = me.direction;
+            sprite.play('idle-' + me.direction);
+        } else {
+            // 새 회원 방에서는 아직 서버에 좌표가 없을 수 있다.
+            positions.move({ x: sprite.x, y: sprite.y, direction: 'down', isMoving: false });
         }
-
-        const shouldSendInitialPosition = !this.initialSyncRequested;
-        const userId = scene?.userId || this.playerManager.getCurrentPlayer()?.userId;
-        const playerSprite = scene?.currentPlayer;
-
-        if (shouldSendInitialPosition && userId && playerSprite) {
-            try {
-                this.sendPlayerMove({
-                    userId,
-                    x: playerSprite.x,
-                    y: playerSprite.y,
-                    direction: playerSprite.lastDirection || 'down',
-                    isMoving: false
-                });
-            } catch (error) {
-                console.error('Failed to send initial player position:', error);
-            }
-        }
-
+        GameEventBus.updateAllPlayers({ positions: [...positions.players.values()] });
         GameEventBus.updateOnlineCount(this.currentOnlineCount);
-        this.requestSync(); // 동기화 요청 보내기
-
-        if (shouldSendInitialPosition) {
-            this.initialSyncRequested = true;
-        }
     }
 
-    // 플레이어 이동 전송 (시퀀스 번호 포함)
     sendPlayerMove(playerData) {
-        if (!this.currentRoomId) {
-            console.error('No current room to send move to');
-            return;
-        }
-
-        try {
-            this.sequenceNumber++;
-            
-            // 닉네임은 로컬 저장소에 저장된 값을 우선 사용하고, 없으면 Anonymous로 처리한다.
-            const nickname = this._getNickname();
-            const moveData = {
-                x: playerData.x,
-                y: playerData.y,
-                seq: this.sequenceNumber,
-                direction: playerData.direction,
-                isMoving: playerData.isMoving,
-                nickname
-            };
-
-            this.connectionManager.publish(API.METAVERSE.MOVE(this.currentRoomId), moveData);
-            
-            this.playerManager.updatePlayerPosition(playerData.userId, 
-                { x: playerData.x, y: playerData.y }, 
-                playerData.direction
-            );
-        } catch (error) {
-            console.error('Failed to send player move:', error);
-            throw error;
-        }
-    }
-
-    // 플레이어 퇴장 전송
-    sendPlayerLeft(userId) {
-        try {
-            this.connectionManager.publish(API.METAVERSE.PLAYER_LEFT, userId);
-            this.playerManager.removePlayer(userId);
-        } catch (error) {
-            console.error('Failed to send player left:', error);
-            throw error;
-        }
+        if (playerData.userId === this.positions?.userId) this.positions.move(playerData);
     }
 
     // 채팅 메시지 전송
@@ -392,17 +199,17 @@ class MetaverseService {
     }
 
     // 연결 해제
-    disconnect() {
+    disconnect(leave = true) {
         try {
             this.clearUICallbacks();
             this.playerManager.clearAllPlayers();
-            this.connectionManager.disconnect();
+            if (leave) this.connectionManager.disconnect();
+            else this.connectionManager.detach();
         } catch (error) {
             console.error('Error during disconnect:', error);
         } finally {
             this.currentRoomId = null;
-            this.sequenceNumber = 0;
-            this.initialSyncRequested = false;
+            this.positions = null;
             this.currentOnlineCount = 0;
             this.roomJoinTimestamp = null;
             this.chatSubscriptionTopic = null;
@@ -505,65 +312,6 @@ class MetaverseService {
 
         const numeric = Number(digitMatch[0]);
         return Number.isNaN(numeric) ? null : numeric;
-    }
-
-    _enrichSnapshotPayload(payload) {
-        if (!payload) return payload;
-
-        if (Array.isArray(payload)) {
-            return payload.map((player) => this._enrichPlayerPayload(player));
-        }
-
-        const enriched = { ...payload };
-
-        if (Array.isArray(payload.positions)) {
-            enriched.positions = payload.positions.map((player) => this._enrichPlayerPayload(player));
-        }
-
-        if (Array.isArray(payload.updates)) {
-            enriched.updates = payload.updates.map((player) => this._enrichPlayerPayload(player));
-        }
-
-        return enriched;
-    }
-
-    _enrichPlayerPayload(playerData) {
-        if (!playerData || typeof playerData !== 'object') {
-            return playerData;
-        }
-
-        const normalized = { ...playerData };
-
-        if (normalized.playerId && !normalized.userId) {
-            normalized.userId = normalized.playerId;
-        }
-
-        const existing = this.playerManager.getPlayer?.(normalized.userId);
-        const existingName = existing?.nickName;
-
-        if (!normalized.nickName && existingName) {
-            normalized.nickName = existingName;
-        }
-
-        if (!normalized.nickName && normalized.nickname) {
-            normalized.nickName = normalized.nickname;
-        }
-
-        if (!normalized.nickName) {
-            normalized.nickName = 'Unknown';
-        }
-
-        return normalized;
-    }
-
-    // localStorage 접근 헬퍼 메서드들
-    _getAccessToken() {
-        try {
-            return localStorage.getItem('j'); // Use the consistent key 'j'
-        } catch (error) {
-            console.warn('Failed to get accessToken from localStorage:', error);
-            return null;
-        }
     }
 
     _getNickname() {

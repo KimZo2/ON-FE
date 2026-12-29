@@ -42,11 +42,11 @@ export default function usePhaserGame(userId, playerName, roomId, onGameReady, o
                 metaverseScene.setPlayerData({ userId, playerName, roomId });
                 onSceneReady?.(metaverseScene);
             } else {
-            // 아직 준비 안 된 경우 → 이벤트 대기
-            phaserGame.events.once('metaverse-scene-ready', (scene) => {
-                scene.setPlayerData({ userId, playerName, roomId });
-                onSceneReady?.(scene);
-            });
+                phaserGame.events.once('metaverse-scene-ready', (scene) => {
+                    if (gameInstanceRef.current !== phaserGame) return;
+                    scene.setPlayerData({ userId, playerName, roomId });
+                    onSceneReady?.(scene);
+                });
             }
 
             isInitializingRef.current = false;
