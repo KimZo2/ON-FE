@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { enterPublicRoom, getGuest, getPublicRooms } from '@/apis/client/guestService';
+import { enterPublicRoom, getPublicRooms } from '@/apis/client/guestService';
 import { StompConnectionManager } from '@/services/connection/StompConnectionManager';
+import { guestForDocument } from '@/services/connection/guestVisit';
 import { RoomPositions } from '@/services/connection/RoomPositions';
 import API from '@/constants/API';
 
@@ -8,8 +9,8 @@ const initial = { guest: null, room: null, rooms: [], positions: null, error: ''
 
 export function usePublicRoom(roomId, automatic) {
     const [state, setState] = useState(initial);
-    const [attempt, setAttempt] = useState(0);
-    const retry = () => setAttempt(value => value + 1);
+    const [attempt, setAttempt] = useState({ manual: false });
+    const retry = () => setAttempt({ manual: true });
     const destination = useRef({ roomId, automatic });
     const refresh = useRef(null);
     const exit = useRef(null);
@@ -52,7 +53,7 @@ export function usePublicRoom(roomId, automatic) {
 
         const start = async () => {
             setState(initial);
-            const guest = await getGuest(signal);
+            const guest = await guestForDocument(signal, attempt);
             if (signal.aborted) return;
             setState({ ...initial, guest });
             if (!roomId) {
@@ -94,7 +95,7 @@ export function usePublicRoom(roomId, automatic) {
             if (!event.persisted) return;
             // 이전 탭이 돌아왔다고 새 탭의 연결을 자동으로 다시 가져오지 않는다.
             if (roomId) setState(prev => ({ ...prev, positions: null, error: '방에 다시 연결해 주세요.' }));
-            else retry();
+            else setAttempt({ manual: false });
         };
         const onVisibility = () => {
             if (!signal.aborted && !document.hidden) refresh.current?.();

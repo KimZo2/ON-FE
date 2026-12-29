@@ -2,11 +2,12 @@ const SERVER = process.env.NEXT_PUBLIC_BE_SERVER_URL || '';
 
 // 회원 토큰과 로그인 리다이렉트를 사용하지 않는다.
 async function request(path, signal, options = {}) {
+    const timeout = AbortSignal.timeout(10000);
     const response = await fetch(SERVER + path, {
         ...options,
         credentials: 'include',
         cache: 'no-store',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(10000)])
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
     });
     if (response.status === 401) throw new Error('게스트 이용 시간이 끝났어요. 다시 연결해 주세요.');
     if (!response.ok) throw new Error('서버에 연결할 수 없어요.');
@@ -15,8 +16,8 @@ async function request(path, signal, options = {}) {
     return result.data;
 }
 
-export async function getGuest(signal) {
-    const guest = await request('/guest/session', signal, {
+export async function getGuest(signal, visit = false) {
+    const guest = await request(visit ? '/guest/session?visit=1' : '/guest/session', signal, {
         method: 'POST',
         headers: { 'X-ON-Guest': '1' }
     });
