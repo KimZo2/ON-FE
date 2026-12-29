@@ -1,6 +1,6 @@
 import Image from 'next/image';
 import Link from 'next/link';
-import { useCallback, useRef } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { usePlazaWalk } from '@/hooks/room/usePlazaWalk';
 import s from './entry.module.css';
@@ -53,14 +53,17 @@ function Barcode() {
     return <svg aria-hidden="true" className={s.bars} viewBox="0 0 148 25">{stripes}</svg>;
 }
 
-function WalkablePlaza({ guest, room, color }) {
+function WalkablePlaza({ guest, room, rooms, refreshRooms, color }) {
     const router = useRouter();
     const entering = useRef(false);
-    const enter = useCallback(() => {
+    const [choosing, setChoosing] = useState(false);
+    const chooseButton = useRef(null);
+    const navigate = useCallback((id, automatic) => {
         if (entering.current) return;
         entering.current = true;
-        router.push('/plaza/' + encodeURIComponent(room.roomId));
-    }, [room.roomId, router]);
+        router.push('/plaza/' + encodeURIComponent(id) + (automatic ? '?auto=1' : ''));
+    }, [router]);
+    const enter = useCallback(() => navigate(room.roomId, true), [room.roomId, navigate]);
     const walk = usePlazaWalk(enter);
     const avatar = '/plaza/stand-' + color + '.webp';
     const full = room.roomCurrentPersonCnt >= room.roomMaximumPersonCnt;
@@ -89,6 +92,11 @@ function WalkablePlaza({ guest, room, color }) {
             </div>
             <header className={s.header}>
                 <div className={s.brand}><Logo /><h1>아지트</h1></div>
+                <button ref={chooseButton} className={s.choose} aria-haspopup="dialog" onClick={() => {
+                    setChoosing(true);
+                    walk.openPass();
+                    refreshRooms();
+                }}><Icon name="book" />방 선택</button>
                 <Login />
             </header>
             <div className={s.help} data-away={walk.away && !walk.near}>
@@ -105,12 +113,29 @@ function WalkablePlaza({ guest, room, color }) {
                 )}
             </div>
             <dialog ref={walk.dialog} aria-labelledby="pass-title" className={s.dialog}
-                onClose={() => walk.me.current?.focus({ preventScroll: true })}>
+                onClose={() => {
+                    (choosing ? chooseButton : walk.me).current?.focus({ preventScroll: true });
+                    setChoosing(false);
+                }}>
                 <header className={s.header}>
                     <button className={s.back} onClick={() => walk.dialog.current.close()}><Icon name="arrow" />광장으로</button>
                     <Login />
                 </header>
-                <div className={s.badge}>
+                {choosing ? (
+                    <section className={s.list}>
+                        <h2 id="pass-title">자습실 선택</h2>
+                        <p>방을 고르면 바로 입장해요.</p>
+                        {rooms.map(item => (
+                            <button key={item.roomId} onClick={() => navigate(item.roomId, false)}>
+                                <strong>{item.roomName}</strong>
+                                <Count room={item} />
+                                {item.roomCurrentPersonCnt >= item.roomMaximumPersonCnt
+                                    ? <small>만석</small> : <Icon name="arrow" />}
+                            </button>
+                        ))}
+                        <button className={s.primary} onClick={enter}>자동 입장<Icon name="arrow" /></button>
+                    </section>
+                ) : <div className={s.badge}>
                     <div className={s.paper}>
                         <div className={s.cap}><Logo /><h2 id="pass-title">아지트 출입증</h2></div>
                         <div className={s.identity}>
@@ -122,16 +147,16 @@ function WalkablePlaza({ guest, room, color }) {
                         </div>
                         <button className={s.primary} onClick={enter}>{roomAction}<Icon name="arrow" /></button>
                     </div>
-                </div>
+                </div>}
             </dialog>
         </>
     );
 }
 
-export default function Schoolyard({ guest, room, color, error, retry }) {
+export default function Schoolyard({ room, error, retry, ...props }) {
     return (
         <main className={s.scene} lang="ko" aria-label="학교 앞 광장">
-            {room && !error ? <WalkablePlaza guest={guest} room={room} color={color} /> : (
+            {room && !error ? <WalkablePlaza room={room} {...props} /> : (
                 <>
                     <div className={s.world} />
                     <header className={s.header}><div className={s.brand}><Logo /><h1>아지트</h1></div><Login /></header>

@@ -104,7 +104,7 @@ export const movementCodes = new Set([
 ]);
 
 // 한 프레임 안에서도 짧게 나눠 이동해 경계를 건너뛰지 않고 벽을 따라 미끄러진다.
-export function advance(player, keys, route, distance) {
+export function advance(player, keys, route, distance, canWalk = walkable) {
     const dx = Number(keys.has('KeyD') || keys.has('ArrowRight')) - Number(keys.has('KeyA') || keys.has('ArrowLeft'));
     const dy = Number(keys.has('KeyS') || keys.has('ArrowDown')) - Number(keys.has('KeyW') || keys.has('ArrowUp'));
     const length = Math.hypot(dx, dy);
@@ -114,8 +114,8 @@ export function advance(player, keys, route, distance) {
             const step = Math.min(distance, 2);
             const x = player.x + dx / length * step;
             const y = player.y + dy / length * step;
-            if (walkable(x, player.y)) player.x = x;
-            if (walkable(player.x, y)) player.y = y;
+            if (canWalk(x, player.y)) player.x = x;
+            if (canWalk(player.x, y)) player.y = y;
             distance -= step;
         }
     } else {

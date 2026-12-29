@@ -26,6 +26,7 @@ function MetaverseContent({ userId, userNickname, roomId }) {
         },
         // onSceneReady callback
         (scene) => {
+            metaverse.prepareScene(scene);
             metaverse.setCurrentScene(scene);
             metaverse.setGameReady(true);
         }
@@ -87,6 +88,7 @@ function MetaverseContent({ userId, userNickname, roomId }) {
             ) : (
                 <MetaverseGameView
                     gameContainerRef={phaserGame.gameContainerRef}
+                    onLeaveRoom={() => router.replace('/room')}
                     onlineCount={metaverse.onlineCount}
                     playerName={metaverse.player?.name || metaverse.playerName}
                     messages={metaverse.chatMessages}

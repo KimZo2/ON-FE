@@ -58,6 +58,7 @@ export class StompConnectionManager {
             heartbeatOutgoing: 0
         });
         this.client = client;
+        this.session = new AbortController();
         const fail = (message) => {
             if (this.client !== client) return;
             const error = new Error(message);
@@ -66,7 +67,7 @@ export class StompConnectionManager {
             if (!pending) onClose?.(error);
         };
         client.onStompError = () => fail('접속 정보를 확인할 수 없어요. 다시 연결해 주세요.');
-        client.onWebSocketClose = client.onWebSocketError = () => fail('연결이 끊어졌어요.');
+        client.onWebSocketClose = client.onWebSocketError = () => fail('연결이 끊어졌어요. 60초 안에 다시 연결하면 위치를 이어갈 수 있어요.');
         try {
             return await this.waitForResponse(finish => {
                 client.onConnect = () => finish(null, client);
@@ -88,7 +89,7 @@ export class StompConnectionManager {
                 this.subscribe(METAVERSE.QUEUE_JOIN, data => {
                     if (data?.roomId && data.roomId !== roomId) return;
                     if (data?.userId != null && String(data.userId) !== String(userId)) return;
-                    if (data?.roomId === roomId && ['OK', 'ALREADY'].includes(data.message)) {
+                    if (data?.roomId === roomId && data.userId != null && ['OK', 'ALREADY'].includes(data.message)) {
                         finish(null, data);
                     } else {
                         const code = data?.message;
@@ -134,9 +135,15 @@ export class StompConnectionManager {
         });
     }
 
+    // 새로고침과 일시 단절은 서버의 복귀 유예를 사용한다.
+    detach() {
+        this.disconnect(new Error('연결을 종료했어요.'));
+    }
+
     disconnect(error) {
         const client = this.client;
         if (!client) return;
+        this.session.abort();
         this.cancelPending?.(error || new Error('입장을 취소했어요.'));
         clearInterval(this.ping);
         this.ping = null;

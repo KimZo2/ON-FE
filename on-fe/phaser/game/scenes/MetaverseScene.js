@@ -388,6 +388,7 @@ export class MetaverseScene extends (Phaser?.Scene || Object) {
         otherPlayer.nameText.setDepth(5);
 
         this.players.set(userId, otherPlayer);
+        this.updateOtherPlayer(playerData);
     }
 
     updateOtherPlayer(playerData) {

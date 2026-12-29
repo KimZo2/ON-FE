@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import { useMetaverseContext } from '../contexts/MetaverseContext';
 import metaverseService from '../services/metaverseService';
 import { InputEventBus } from '../phaser/game/InputEventBus';
-import { GameEventBus } from '../phaser/game/GameEventBus';
 
 export default function useMetaverse(userId, userNickname, roomId) {
     const { state, actions } = useMetaverseContext();
@@ -14,7 +13,7 @@ export default function useMetaverse(userId, userNickname, roomId) {
         let active = true;
         const failed = error => {
             if (!active) return;
-            metaverseService.disconnect();
+            metaverseService.disconnect(false);
             actions.connectFailed(error.message || '방에 연결할 수 없어요.');
         };
 
@@ -68,17 +67,18 @@ export default function useMetaverse(userId, userNickname, roomId) {
         connect().catch(failed);
         const close = () => {
             active = false;
-            metaverseService.disconnect();
+            metaverseService.disconnect(false);
         };
         const restore = event => {
-            if (event.persisted) retry();
+            if (event.persisted) actions.connectFailed('방에 다시 연결해 주세요.');
         };
         window.addEventListener('pagehide', close);
         window.addEventListener('pageshow', restore);
         return () => {
             window.removeEventListener('pagehide', close);
             window.removeEventListener('pageshow', restore);
-            close();
+            if (active) metaverseService.disconnect();
+            active = false;
             actions.disconnect();
         };
     }, [actions, roomId, userId, userNickname, attempt]);
@@ -126,27 +126,6 @@ export default function useMetaverse(userId, userNickname, roomId) {
         };
     }, [state.connectionStatus]);
 
-    // Scene 준비 완료 이벤트 리스너 설정
-    useEffect(() => {
-        const handleSceneReady = (scene) => {
-            if (!metaverseService.currentRoomId || state.connectionStatus !== 'connected') {
-                return;
-            }
-
-            metaverseService.handleSceneReady(scene);
-        };
-
-        GameEventBus.onSceneReady(handleSceneReady);
-
-        return () => {
-            if (typeof GameEventBus.off === 'function') {
-                GameEventBus.off('game:sceneReady', handleSceneReady);
-            } else if (typeof GameEventBus.removeListener === 'function') {
-                GameEventBus.removeListener('game:sceneReady', handleSceneReady);
-            }
-        };
-    }, [state.connectionStatus]);
-
     return {
         // 상태
         connectionStatus: state.connectionStatus,
@@ -166,6 +145,7 @@ export default function useMetaverse(userId, userNickname, roomId) {
 
         // 액션
         retry,
+        prepareScene: scene => metaverseService.handleSceneReady(scene),
         sendChatMessage,
         
         // 게임 관련 액션
