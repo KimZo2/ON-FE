@@ -14,7 +14,7 @@ const ack = '/user/queue/move-ack';
 const pos = '/topic/room/A/pos';
 const left = '/topic/room/A/leave';
 
-async function setup(t, guest = true) {
+async function setup(t, guest = true, studyOptions) {
     const handlers = new Map(), sends = [], errors = [], events = [];
     const connection = new StompConnectionManager({
         guest,
@@ -42,7 +42,7 @@ async function setup(t, guest = true) {
     const joining = connection.joinRoom('A', 'me');
     send('/user/queue/join', { roomId: 'A', userId: 'me', message: 'ALREADY' });
     await joining;
-    const positions = new RoomPositions(connection, 'me', fail);
+    const positions = new RoomPositions(connection, 'me', fail, studyOptions);
     const ready = positions.sync({
         update: values => events.push(...values),
         message: value => events.push(value),
@@ -210,4 +210,50 @@ test('RATE_LIMIT이 반복돼도 재시도는 세 번뿐이고 교체한 연결�
         assert.equal(errors.length, close ? 0 : 1);
         assert.equal(sends.length, close ? 3 : 6);
     }
+});
+
+test('착석 직후 늦은 SEATED는 재전송만 정리하고 일어난 뒤 높은 순번으로 다시 걷는다', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let notices = 0;
+    const { positions, ready, send, sends, errors } = await setup(t, true, {
+        onSeated: () => { notices++; }
+    });
+    send(snapshot, { roomId: 'A', positions: [me] });
+    await ready;
+    positions.move({ ...me, isMoving: true }, 0);
+    send(ack, { ok: false, code: 'RATE_LIMIT', appliedSeq: 62 });
+    positions.move({ ...me, x: 2220 }, 140);
+    send(ack, { ok: false, code: 'SEATED', appliedSeq: 62 });
+    send(ack, { ok: false, code: 'RATE_LIMIT', appliedSeq: 62 });
+    t.mock.timers.tick(2000);
+    assert.equal(sends.length, 3);
+    assert.equal(notices, 1);
+    assert.equal(errors.length, 0);
+    assert.equal(positions.ready, true);
+    positions.move({ ...me, x: 2220 }, 2100);
+    assert.equal(sends.at(-1).body.seq, 64);
+    send(ack, { ok: false, code: 'STALE', appliedSeq: 62 });
+    assert.equal(errors.length, 1);
+});
+
+test('착석 요청 대기와 새 탭에서 복원한 좌석은 이전 이동 재시도를 중단한다', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let studyState = 'FREE';
+    const { positions, ready, send, sends, errors } = await setup(t, true, {
+        canRetryMove: () => studyState === 'FREE'
+    });
+    send(snapshot, { roomId: 'A', positions: [me] });
+    await ready;
+    positions.move({ ...me, isMoving: true }, 0);
+    send(ack, { ok: false, code: 'RATE_LIMIT', appliedSeq: 62 });
+    studyState = 'SIT';
+    t.mock.timers.tick(160);
+    assert.equal(sends.length, 3);
+    studyState = 'FOCUS';
+    send(ack, { ok: false, code: 'SEATED', appliedSeq: 62 });
+    send(ack, { ok: false, code: 'RATE_LIMIT', appliedSeq: 62 });
+    t.mock.timers.tick(2000);
+    assert.equal(sends.length, 3);
+    assert.equal(errors.length, 0);
+    assert.equal(positions.ready, true);
 });

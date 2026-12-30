@@ -24,6 +24,9 @@ const METAVERSE = {
     PLAYER_LEFT : (roomId) => `/app/room/${roomId}/leave`,
     
     // Subscribe (서버 → 클라이언트)
+    STUDY : (roomId) => `/app/room/${roomId}/study`,
+    TOPIC_STUDY : (roomId) => `/topic/room/${roomId}/study`,
+    QUEUE_STUDY : "/user/queue/study",
     QUEUE_JOIN : "/user/queue/join",
     QUEUE_POS_SNAPSHOT : "/user/queue/pos-snapshot",
     QUEUE_MOVE_ACK : "/user/queue/move-ack",

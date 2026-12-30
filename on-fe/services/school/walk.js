@@ -1,9 +1,10 @@
 import { advance, movementCodes } from '../plaza/movement.js';
-import { LOUNGE, STUDY, WALL, WIDTH, HEIGHT, pathTo, walkable } from './plan.js';
+import { nearestSeat, seated, withinSeat } from './study.js';
+import { desks, LOUNGE, STUDY, WALL, WIDTH, HEIGHT, pathTo, walkable } from './plan.js';
 import { camera, floorPoint, paint } from './view.js';
 import { makeBackdrop } from './art.js';
 
-export function mountSchool(canvas, positions, assets, name, onChange) {
+export function mountSchool(canvas, positions, assets, name, onChange, study) {
     const hero = { ...positions.players.get(positions.userId), me: true, isMoving: false, jumping: false };
     if (!walkable(hero.x, hero.y)) throw new Error('복원된 위치를 확인할 수 없어요.');
     const background = makeBackdrop(assets, name);
@@ -19,7 +20,34 @@ export function mountSchool(canvas, positions, assets, name, onChange) {
     let dirty = true;
     let lounge = hero.x < WALL;
 
-    const status = () => onChange({ lounge, overview, zoom });
+    let lastStudy;
+    let selected = null;
+    let nearby = null;
+    const nextSeat = () => {
+        if (selected) {
+            const seat = desks[selected - 1];
+            return withinSeat(hero, seat) && available(seat.id) ? seat : null;
+        }
+        return nearestSeat(hero, 80, available);
+    };
+    const available = id => {
+        const { me, public: roomStudy } = study.snapshot();
+        return (me?.state !== 'HELD' || id === me.seatId)
+            && !roomStudy?.seats.some(seat => seat.seatId === id && seat.userId !== positions.userId);
+    };
+    const locked = () => {
+        const { me, pending, needsSync } = study.snapshot();
+        return seated(me?.state) || pending === 'SIT' || needsSync;
+    };
+    const status = () => onChange({ lounge, overview, zoom, selected, nearby, locked: locked() });
+    const sit = () => {
+        const seat = nextSeat();
+        if (!seat || !withinSeat(hero, seat) || locked()) return;
+        stop();
+        // 같은 소켓에서 마지막 위치를 착석 요청보다 먼저 보낸다.
+        positions.move(hero);
+        void study.send('SIT', { seatId: seat.id }).catch(() => {});
+    };
     const resize = () => {
         width = canvas.clientWidth;
         height = canvas.clientHeight;
@@ -61,12 +89,19 @@ export function mountSchool(canvas, positions, assets, name, onChange) {
     function tick(now) {
         const dt = Math.max(0, Math.min(50, now - previous)) / 1000;
         previous = now;
+        const currentStudy = study.snapshot();
+        if (currentStudy !== lastStudy) {
+            lastStudy = currentStudy;
+            if (locked()) stop();
+            status();
+            dirty = true;
+        }
         const { x, y, isMoving, jumping } = hero;
         if (jumping && now - hero.jumpStart >= 480) {
             hero.jumping = false;
             hero.jumpStart = null;
         }
-        if (path.length || keys.size) advance(hero, keys, path, dt * 258, walkable);
+        if (!locked() && (path.length || keys.size)) advance(hero, keys, path, dt * 258, walkable);
         const dx = hero.x - x, dy = hero.y - y;
         if (dx || dy) {
             hero.direction = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
@@ -77,10 +112,26 @@ export function mountSchool(canvas, positions, assets, name, onChange) {
         }
         hero.isMoving = Boolean((dx || dy) && (keys.size || path.length));
         if (dx || dy || isMoving || jumping !== hero.jumping) positions.move(hero, now);
+        const target = !lounge && !locked() && nextSeat();
+        if ((target?.id ?? null) !== nearby) {
+            nearby = target?.id ?? null;
+            status();
+        }
         interpolate(now);
         if (dirty || dx || dy || isMoving || jumping) {
-            view = camera(hero, width, height, zoom, overview);
-            paint(ctx, background, assets, view, dpr, [hero, ...others.values()], path, overview, now, reduced.matches);
+            const seats = currentStudy.public?.seats ?? [];
+            const occupied = new Map(seats.filter(seat => seat.userId !== hero.userId).map(seat => [seat.userId, seat]));
+            occupied.set(hero.userId, currentStudy.me);
+            const actors = [hero, ...others.values()].map(actor => {
+                const seat = occupied.get(actor.userId);
+                const desk = desks[seat?.seatId - 1];
+                if (!desk || !seated(seat.state)) return actor;
+                return { ...actor, x: desk.x, y: desk.y + (desk.facing === 'up' ? -26 : 26),
+                    direction: desk.facing, isMoving: false, jumpStart: null, seat: seat.state };
+            });
+            view = camera(actors[0], width, height, zoom, overview);
+            paint(ctx, background, assets, view, dpr, actors, path, overview, now, reduced.matches,
+                seats, selected ?? nearby);
             dirty = false;
         }
         frame = requestAnimationFrame(tick);
@@ -97,7 +148,9 @@ export function mountSchool(canvas, positions, assets, name, onChange) {
         dirty = true;
     };
     const focus = () => canvas.focus({ preventScroll: true });
-    const go = target => {
+    const go = (target, seatId = null) => {
+        if (locked()) return;
+        selected = seatId;
         focus();
         keys.clear();
         path = pathTo(hero, target);
@@ -110,13 +163,21 @@ export function mountSchool(canvas, positions, assets, name, onChange) {
         const rect = canvas.getBoundingClientRect();
         const point = floorPoint(view, event.clientX - rect.left, event.clientY - rect.top);
         if (point.x < 0 || point.y < 0 || point.x >= WIDTH || point.y >= HEIGHT) return;
-        if (Math.abs(point.x - WALL) < 100 && Math.abs(point.y - 225) < 28) {
+        const seat = !overview && nearestSeat(point, 47);
+        if (seat) {
+            selected = seat.id;
+            dirty = true;
+            status();
+            if (!available(seat.id) || locked()) return;
+            if (withinSeat(hero, seat) && !hero.isMoving) sit();
+            else go(seat, seat.id);
+        } else if (Math.abs(point.x - WALL) < 100 && Math.abs(point.y - 225) < 28) {
             go(point.x < WALL ? LOUNGE : STUDY);
         } else go(point);
     };
     const jump = () => {
         focus();
-        if (hero.jumping || overview) return;
+        if (hero.jumping || overview || locked()) return;
         hero.jumpStart = performance.now();
         hero.jumping = true;
         positions.move(hero);
@@ -130,17 +191,23 @@ export function mountSchool(canvas, positions, assets, name, onChange) {
     };
     const keyDown = event => {
         if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+        if (event.isComposing || event.target.closest?.('input, textarea, select, [contenteditable], [data-study-panel]')) return;
         const code = event.code;
         if (code === 'KeyM' || (code === 'Escape' && overview)) {
             if (!event.repeat) toggleMap();
+        } else if (!overview && code === 'KeyE' && !locked() && !event.target.closest?.('a,button')) {
+            event.preventDefault();
+            if (!event.repeat) sit();
         } else if (!overview && code === 'Space' && !event.target.closest?.('a,button')) {
             event.preventDefault();
             if (!event.repeat) jump();
-        } else if (!overview && movementCodes.has(code)) {
+        } else if (!overview && !locked() && movementCodes.has(code)) {
             event.preventDefault();
             if (event.repeat) return;
             focus();
             keys.add(code);
+            selected = null;
+            status();
             path = [];
             dirty = true;
         }
@@ -163,7 +230,8 @@ export function mountSchool(canvas, positions, assets, name, onChange) {
     document.addEventListener('visibilitychange', stop);
     tick(previous);
     return {
-        jump, toggleMap,
+        jump, toggleMap, sit,
+        approach: id => { if (desks[id - 1]) go(desks[id - 1], id); },
         cross: () => go(lounge ? STUDY : LOUNGE),
         scale(delta) {
             focus();
