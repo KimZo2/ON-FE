@@ -3,6 +3,8 @@ import Link from 'next/link';
 import { loadArt } from '@/services/school/art';
 import { mountSchool } from '@/services/school/walk';
 import s from './school.module.css';
+import StudyPanel from './StudyPanel';
+import { clearStudyTimer, studyTimerKey } from '@/services/school/study';
 
 function Icon({ type }) {
     const paths = {
@@ -22,18 +24,19 @@ function Icon({ type }) {
     );
 }
 
-export default function SchoolRoom({ positions, room, leave }) {
+export default function SchoolRoom({ positions, study, room, leave }) {
     const canvas = useRef(null);
     const controls = useRef(null);
     const [view, setView] = useState(null);
     const [failed, setFailed] = useState(false);
     const [attempt, setAttempt] = useState(0);
     const name = room.roomName;
+    const timerKey = studyTimerKey(room.roomId, positions.userId);
 
     useEffect(() => {
         let active = true;
         loadArt().then(assets => {
-            if (active) controls.current = mountSchool(canvas.current, positions, assets, name, setView);
+            if (active) controls.current = mountSchool(canvas.current, positions, assets, name, setView, study);
         }).catch(() => {
             if (active) setFailed(true);
         });
@@ -42,7 +45,7 @@ export default function SchoolRoom({ positions, room, leave }) {
             controls.current?.destroy();
             controls.current = null;
         };
-    }, [positions, name, attempt]);
+    }, [positions, name, attempt, study]);
 
     const place = view?.lounge ? '공용 휴게실' : name;
     const occupants = [...positions.players.values()].map(p => p.nickname).join(', ');
@@ -57,7 +60,7 @@ export default function SchoolRoom({ positions, room, leave }) {
                         <span className="sr-only">참여자 {occupants}</span>
                     </span>
                 </section>
-                <Link href="/plaza" replace onClick={leave}><Icon type="exit" />광장으로</Link>
+                <Link href="/plaza" replace onClick={() => { clearStudyTimer(timerKey); leave(); }}><Icon type="exit" />광장으로</Link>
             </header>
             {!view ? (
                 <div className={s.notice} role={failed ? 'alert' : 'status'}>
@@ -70,12 +73,13 @@ export default function SchoolRoom({ positions, room, leave }) {
                 </div>
             ) : (
                 <>
-                    <button className={s.cross} onClick={() => controls.current.cross()}>
+                    <StudyPanel study={study} view={view} controls={controls} timerKey={timerKey} />
+                    <button className={s.cross} disabled={view.locked} onClick={() => controls.current.cross()}>
                         <Icon type={view.lounge ? 'right' : 'left'} />
                         {view.lounge ? '자습실로 걷기' : '휴게실로 걷기'}
                     </button>
                     <p id="how-to-walk" className={s.hint}>
-                        {view.overview ? '바닥을 누르면 그곳으로 걸어가요' : '바닥 클릭 · WASD · 방향키로 이동'}
+                        {view.overview ? '바닥을 누르면 그곳으로 걸어가요' : '클릭 · WASD · 방향키로 이동 · E로 착석'}
                     </p>
                     <section className={s.controls} aria-label="지도와 이동">
                         {!view.overview && (
@@ -88,7 +92,7 @@ export default function SchoolRoom({ positions, room, leave }) {
                             <Icon type="map" />{view.overview ? '지도 닫기' : '전체 지도'}
                         </button>
                         {!view.overview && (
-                            <button className={s.jump} aria-label="점프" aria-keyshortcuts="Space" onClick={() => controls.current.jump()}>
+                            <button className={s.jump} disabled={view.locked} aria-label="점프" aria-keyshortcuts="Space" onClick={() => controls.current.jump()}>
                                 <Icon type="jump" />점프<kbd>Space</kbd>
                             </button>
                         )}

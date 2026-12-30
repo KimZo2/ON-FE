@@ -19,9 +19,9 @@ test('자습실 40석과 휴게실 방석의 접근 지점은 옆문으로 연�
     assert.equal(desks.length, 40);
     assert.equal(furniture.filter(p => p.kind === 'desk').length, 16);
     assert.equal(furniture.filter(p => p.kind === 'table').length, 4);
-    for (const point of desks) {
-        walk(LOUNGE, point);
-        walk(point, LOUNGE);
+    for (const { x, y } of desks) {
+        walk(LOUNGE, { x, y });
+        walk({ x, y }, LOUNGE);
     }
     for (const { x, y } of cushions) walk(STUDY, { x, y });
 });

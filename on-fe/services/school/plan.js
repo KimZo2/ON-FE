@@ -81,7 +81,7 @@ function makeClassroom() {
                     const px = x + offset * span * 0.32;
                     block(px - 26, y + 66 * d - 24, px + 26, y + 66 * d + 24);
                     places.push({ x: px, d });
-                    desks.push({ x: px, y: y + d * 109 });
+                    desks.push({ id: desks.length + 1, x: px, y: y + d * 109, facing: d < 0 ? 'down' : 'up' });
                 }
             }
             for (let j = 0; j < 4; j++) {
@@ -89,7 +89,7 @@ function makeClassroom() {
                 const py = y + (j < 2 ? -28 : 94);
                 furniture.push({ kind: 'desk', x: px, y: py, i: (j + row + (side > 0 ? 1 : 0)) % 4, span: 103 });
                 block(px - 57, py - 47.38, px + 57, py + 29.87);
-                desks.push({ x: px, y: py + 44 });
+                desks.push({ id: desks.length + 1, x: px, y: py + 44, facing: 'up' });
             }
             const sx = middle + side * 486;
             furniture.push({ kind: 'divider', x: sx, y, id });
