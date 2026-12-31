@@ -7,7 +7,10 @@ const STOMP_URL = process.env.NEXT_PUBLIC_BE_STOMP_SERVER_URL || 'http://localho
 const { METAVERSE } = API;
 const JOIN_ERRORS = {
     FULL: '자습실이 가득 찼어요. 잠시 후 다시 시도해 주세요.',
+    INVALID_INVITE: '유효하지 않거나 만료된 초대 링크예요.',
     CLOSED_OR_NOT_FOUND: '방이 종료되었거나 존재하지 않아요.',
+    TIMEOUT: '입장 응답이 늦어지고 있어요. 잠시 후 다시 시도해 주세요.',
+    CANCELLED: '방 입장이 취소되었어요.',
     ERROR: '입장할 수 없어요. 다시 시도해 주세요.'
 };
 
@@ -28,7 +31,7 @@ export class StompConnectionManager {
     }
 
     // 한 연결에는 연결 대기 또는 입장 대기 중 하나만 존재한다.
-    waitForResponse(start, timeoutMessage) {
+    waitForResponse(start, timeoutMessage, timeoutMs = 10000) {
         return new Promise((resolve, reject) => {
             const finish = (error, value) => {
                 if (this.cancelPending !== finish) return;
@@ -37,7 +40,10 @@ export class StompConnectionManager {
                 if (error) reject(error);
                 else resolve(value);
             };
-            const timer = setTimeout(() => finish(new Error(timeoutMessage)), 10000);
+            const timer = setTimeout(
+                () => finish(Object.assign(new Error(timeoutMessage), { code: 'TIMEOUT' })),
+                timeoutMs
+            );
             this.cancelPending = finish;
             try {
                 start(finish);
@@ -97,7 +103,12 @@ export class StompConnectionManager {
                         finish(Object.assign(new Error(message), { code }));
                     }
                 });
-                this.publish(METAVERSE.JOIN(roomId), this.guest ? {} : payload);
+                const body = this.guest
+                    ? (typeof payload?.inviteToken === 'string' && payload.inviteToken
+                        ? { inviteToken: payload.inviteToken }
+                        : {})
+                    : payload;
+                this.publish(METAVERSE.JOIN(roomId), body);
             }, '입장 응답이 늦어지고 있어요.');
             if (this.client !== client || !this.isStompConnected()) throw new Error('연결이 끊어졌어요.');
             this.unsubscribe(METAVERSE.QUEUE_JOIN);

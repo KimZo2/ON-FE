@@ -131,3 +131,83 @@
     }
     .studyPanel button { min-height: 44px; }
 }
+
+.headerActions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    pointer-events: auto;
+    flex-shrink: 0;
+}
+
+.modal {
+    margin: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 16px;
+    background: transparent;
+    max-width: min(420px, calc(100vw - 24px));
+    width: 100%;
+    color: var(--green);
+}
+.modal::backdrop { background: #102a2288; }
+.modalCard {
+    background: var(--paper);
+    border-radius: 16px;
+    padding: 18px;
+    display: grid;
+    gap: 12px;
+    box-shadow: 0 12px 28px #10241c55;
+    word-break: keep-all;
+}
+.modalHead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.modalHead h2 { font-size: 19px; font-weight: bold; }
+.modalHead button { box-shadow: none; background: #e3eee2; min-height: 40px; padding: 0 12px; }
+.modalMeta { font-size: 14px; font-weight: 600; }
+.modalNote { font-size: 13px; font-weight: 500; color: #466659; line-height: 1.45; }
+.modalWarn { font-size: 13px; font-weight: 600; color: #8b471f; }
+.modalPrimary {
+    justify-content: center;
+    width: 100%;
+    background: var(--gold) !important;
+    color: var(--green);
+    min-height: 44px;
+    box-shadow: none !important;
+}
+.modalForm { display: grid; gap: 10px; }
+.modalForm button { justify-content: center; box-shadow: none; background: #e3eee2; min-height: 44px; }
+.modalField { display: grid; gap: 6px; font-size: 13px; }
+.modalField input {
+    width: 100%;
+    min-height: 42px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid #9cad9d;
+    background: #fff;
+    color: var(--green);
+    font-weight: 500;
+    user-select: text;
+}
+.modalField input:focus-visible { outline: 2px solid #1778c2; outline-offset: 2px; }
+.modalPreview {
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+    border-radius: 10px;
+    background: #eef5ec;
+    font-size: 14px;
+}
+.modalStatus { font-size: 13px; font-weight: 600; color: #1d5b42; }
+.modalError { font-size: 13px; font-weight: 600; color: #a52d22; }
+
+@media (max-width: 710px) {
+    .header { flex-wrap: wrap; row-gap: 6px; }
+    .place { max-width: 100%; }
+    .headerActions { gap: 5px; margin-left: auto; flex-wrap: wrap; }
+    .headerActions button, .headerActions a { padding: 0 9px; font-size: 13px; }
+}

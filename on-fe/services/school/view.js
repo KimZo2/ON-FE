@@ -1,4 +1,4 @@
-import { WIDTH, HEIGHT, WALL, clear, desks, walkable } from './plan.js';
+import { defaultPlan } from './plan.js';
 
 const colors = { 1: 'yellow', 2: 'red', 3: 'blue' };
 const rows = { down: 0, left: 1, up: 2, right: 3 };
@@ -7,15 +7,16 @@ const gold = '#ffdc61';
 const cream = '#fffdf4';
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 
-export function camera(hero, width, height, zoom, overview) {
-    const fit = Math.min((width - 16) / WIDTH, (height - 120) / HEIGHT);
-    const scale = overview ? fit : Math.max(height / HEIGHT, width / WIDTH, Math.max(
-        height / HEIGHT, width / 1930, Math.min(0.58, width / 685)
+export function camera(hero, width, height, zoom, overview, plan = defaultPlan) {
+    const { width: W, height: H } = plan;
+    const fit = Math.min((width - 16) / W, (height - 120) / H);
+    const scale = overview ? fit : Math.max(height / H, width / W, Math.max(
+        height / H, width / 1930, Math.min(0.58, width / 685)
     ) * zoom);
     const rx = width / (2 * scale);
     const ry = height / (2 * scale);
-    const x = overview ? WIDTH / 2 : clamp(hero.x, rx, WIDTH - rx);
-    const y = overview ? HEIGHT / 2 : clamp(hero.y - 48, ry, HEIGHT - ry);
+    const x = overview ? W / 2 : clamp(hero.x, rx, W - rx);
+    const y = overview ? H / 2 : clamp(hero.y - 48, ry, H - ry);
     return { scale, left: width / 2 - x * scale, top: height / 2 - y * scale };
 }
 
@@ -24,7 +25,8 @@ export function floorPoint(view, x, y) {
 }
 
 // 같은 위치에서 입장한 감자들은 화면에서만 옆으로 비켜 그린다. 서버 좌표는 바꾸지 않는다.
-export function spread(people, view, width = Infinity, height = Infinity) {
+export function spread(people, view, width = Infinity, height = Infinity, plan = defaultPlan) {
+    const { walkable, clear } = plan;
     const visible = [];
     const { scale, left = 0, top = 0 } = view;
     const spacing = Math.max(58, 69 / scale);
@@ -74,27 +76,20 @@ function drawPerson(ctx, assets, person, scale, now, reduced) {
     const t = jumpStart == null ? 0 : clamp((now - jumpStart) / 480, 0, 1);
     const lift = 4 * t * (1 - t);
     const w = 56, h = w * 344 / 304;
-    const hiddenByChair = person.seat ? 10 : 0;
+    // 착석 시 y는 가구 윗선이다. 등받이는 허리까지, 상판은 발만 가린다.
+    const visibleHeight = person.seat ? h - (direction === 'up' ? 16 : 12) : h;
     const moving = isMoving && !reduced;
     const frame = lift && !reduced ? 1 : moving ? [1, 0, 2, 0][Math.floor(now / 90) % 4] : 0;
     const sprite = assets[colors[avatar] || 'yellow'];
-    const top = y + 3 - h + hiddenByChair - lift * (reduced ? 14 : 48) - (moving ? Math.abs(Math.sin(now / 57)) * 3 : 0);
-    ctx.fillStyle = '#38241455';
-    ctx.beginPath();
-    ctx.ellipse(x, y, w * (0.36 - lift * 0.13), 6, 0, 0, 2 * Math.PI);
-    ctx.fill();
-    // 의자에 가려진 하단만 빼고 원래 비율로 그린다.
-    ctx.drawImage(sprite, frame * 304, rows[direction] * 344, 304, 344 - hiddenByChair * 304 / w,
-        x - w / 2, top, w, h - hiddenByChair);
-    if (person.seat) {
-        // 의자 뒤쪽은 감자의 몸보다 나중에 그려 앞쪽 좌석에 앉은 자세를 만든다.
-        ctx.fillStyle = '#315550';
+    const top = y + (person.seat ? 0 : 3) - visibleHeight - lift * (reduced ? 14 : 48) - (moving ? Math.abs(Math.sin(now / 57)) * 3 : 0);
+    if (!person.seat) {
+        ctx.fillStyle = '#38241455';
         ctx.beginPath();
-        ctx.roundRect(x - 20, y + (direction === 'up' ? -11 : 1), 40, direction === 'up' ? 16 : 8, 5);
+        ctx.ellipse(x, y, w * (0.36 - lift * 0.13), 6, 0, 0, 2 * Math.PI);
         ctx.fill();
-        ctx.fillStyle = person.seat === 'FOCUS' ? '#ffdc61' : '#dbecde';
-        ctx.fillRect(x - 10, y + 3, 20, 2);
     }
+    ctx.drawImage(sprite, frame * 304, rows[direction] * 344, 304, 344 * visibleHeight / h,
+        x - w / 2, top, w, visibleHeight);
     ctx.save();
     ctx.translate(x, top - 7 / scale);
     ctx.scale(1 / scale, 1 / scale);
@@ -112,6 +107,12 @@ function drawPerson(ctx, assets, person, scale, now, reduced) {
         ctx.lineTo(0, 2);
         ctx.lineTo(5, -3);
         ctx.fill();
+    }
+    if (person.seat) {
+        ctx.fillStyle = ink;
+        ctx.fillRect(-11, -4, 22, 4);
+        ctx.fillStyle = person.seat === 'FOCUS' ? gold : '#dbecde';
+        ctx.fillRect(-10, -3, 20, 2);
     }
     ctx.fillStyle = me ? ink : cream;
     ctx.fillText(label, 0, -8.5, 112);
@@ -136,7 +137,8 @@ function drawRoute(ctx, hero, path, scale) {
     ctx.restore();
 }
 
-export function paint(ctx, background, assets, view, dpr, people, path, overview, now, reduced, seats = [], selected) {
+export function paint(ctx, background, assets, view, dpr, people, path, overview, now, reduced, seats = [], selected, plan = defaultPlan) {
+    const { desks, wallX: WALL, width: WIDTH } = plan;
     const { scale, left, top } = view;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = ink;
@@ -187,7 +189,7 @@ export function paint(ctx, background, assets, view, dpr, people, path, overview
     } else {
         const width = ctx.canvas.width / dpr;
         const height = ctx.canvas.height / dpr;
-        const visible = spread(people, view, width, height).sort((a, b) => a.y - b.y);
+        const visible = spread(people, view, width, height, plan).sort((a, b) => a.y - b.y);
         for (const person of visible) drawPerson(ctx, assets, person, scale, now, reduced);
         for (const person of visible) {
             if (person.extra) crowdLabel(ctx, person, view, width, height);

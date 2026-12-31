@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { desks } from '@/services/school/plan';
-import { clearStudyTimer, duration, remainingStudyTimer, seated, studyTimes } from '@/services/school/study';
+import { defaultPlan } from '@/services/school/plan';
+import { clearStudyTimer, duration, remainingStudyTimer, seated, shouldPromptSeatKeep, studyTimes } from '@/services/school/study';
 import s from './school.module.css';
 
 const stateLabel = {
@@ -65,7 +65,8 @@ function StudySettings({ study, me, busy, close, setMinutes, timer }) {
     );
 }
 
-export default function StudyPanel({ study, view, controls, timerKey }) {
+export default function StudyPanel({ study, view, controls, timerKey, plan = defaultPlan, isFriendRoom = false }) {
+    const desks = plan.desks;
     const { me, public: publicStudy, pending, error, needsSync } = useSyncExternalStore(study.subscribe, study.snapshot);
     const [now, setNow] = useState(() => performance.now());
     const [options, setOptions] = useState(false);
@@ -159,7 +160,7 @@ export default function StudyPanel({ study, view, controls, timerKey }) {
             )}
             {me.state === 'HELD' && Number.isFinite(me.holdUntil) && <p>보관 {duration(Math.ceil((me.holdUntil - serverNow) / 1000) * 1000)} 남음</p>}
             {me.state === 'PAUSED' && Number.isFinite(me.pausedAt) && <p>쉬는 시간 {duration(serverNow - me.pausedAt)}</p>}
-            {me.confirmUntil != null && <div className={s.seatDetail} role="region" aria-label="자리 유지 확인">
+            {shouldPromptSeatKeep(me, isFriendRoom) && <div className={s.seatDetail} role="region" aria-label="자리 유지 확인">
                 <strong>자습실이 만석이에요. 이 자리를 계속 사용할까요?</strong>
                 <p>{duration(Math.ceil((me.confirmUntil - serverNow) / 1000) * 1000)} 안에 응답해 주세요.</p>
                 <div className={s.studyActions}>

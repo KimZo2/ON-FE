@@ -10,10 +10,10 @@ const avatars = { 1: 'yellow', 2: 'red', 3: 'blue' };
 
 export default function Plaza({ roomId, automatic }) {
     const state = usePublicRoom(roomId, automatic);
-    const { guest, room, positions, study, error, retry, leave } = state;
+    const { guest, room, positions, study, error, retry, leave, switchRoom } = state;
 
     if (!roomId) return <Schoolyard {...state} color={avatars[guest?.avatar] || 'yellow'} />;
-    if (positions) return <SchoolRoom positions={positions} study={study} room={room} leave={leave} />;
+    if (positions) return <SchoolRoom positions={positions} study={study} room={room} leave={leave} switchRoom={switchRoom} />;
 
     return (
         <main className={s.screen} lang="ko">

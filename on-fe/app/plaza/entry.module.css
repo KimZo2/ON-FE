@@ -343,10 +343,17 @@
     .go svg, .primary svg { transition: none; }
 }
 
-.header .choose {
+.headerGroup {
     display: flex;
     align-items: center;
-    margin: 0 12px 0 auto;
+    gap: 10px;
+    margin-left: auto;
+    pointer-events: auto;
+}
+
+.header .choose, .header .friendCreate {
+    display: flex;
+    align-items: center;
     pointer-events: auto;
     gap: 8px;
     padding: 13px 17px;
@@ -355,6 +362,47 @@
     background: var(--yellow);
     box-shadow: var(--lift);
 }
+
+.header .friendCreate {
+    background: var(--green);
+    color: var(--cream);
+}
+.header .friendCreate:hover { background: #265a49; }
+
+.createForm { display: grid; gap: 14px; }
+.field { display: grid; gap: 6px; font-size: 14px; font-weight: bold; }
+.field input, .field select {
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid #9db4a5;
+    background: #fff;
+    color: var(--green);
+    font-size: 15px;
+    font-weight: 500;
+    user-select: text;
+}
+.field input:focus-visible, .field select:focus-visible { outline: 3px solid #166bb0; outline-offset: 2px; }
+.durationGroup { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; }
+.durationGroup legend { font-size: 14px; font-weight: bold; margin-bottom: 4px; }
+.durationChoices { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.durationChoices button {
+    justify-content: center;
+    padding: 10px 6px !important;
+    min-height: 44px;
+    margin-bottom: 0 !important;
+    font-size: 14px;
+    font-weight: bold;
+    background: #e6f0e7;
+    border-radius: 10px;
+}
+.durationChoices button[aria-pressed="true"] {
+    background: var(--green) !important;
+    color: var(--cream);
+}
+.scopeNote { font-size: 13px !important; color: #46705e !important; margin: 0 !important; line-height: 1.45; }
+.formError { font-size: 14px !important; font-weight: bold; color: #a52d22 !important; margin: 0 !important; }
 
 .list {
     width: min(410px, 92%);
@@ -388,10 +436,11 @@
 .list small { color: #974b29; font-weight: bold; }
 .list .primary { margin-top: 18px; font-size: 17px; }
 @container (max-aspect-ratio: 6/5) {
-    .header .choose { font-size: 14px; padding: 12px; margin-right: 6px; gap: 5px; }
+    .headerGroup { gap: 6px; }
+    .header .choose, .header .friendCreate { font-size: 14px; padding: 12px; gap: 5px; }
 }
 @container (max-width: 390px) {
-    .header .choose .icon { display: none; }
+    .header .choose .icon, .header .friendCreate .icon { display: none; }
     .list { padding: 16px; }
     .list button:not(.primary) { font-size: 14px; gap: 5px; }
 }

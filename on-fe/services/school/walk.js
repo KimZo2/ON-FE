@@ -1,13 +1,14 @@
 import { advance, movementCodes } from '../plaza/movement.js';
-import { nearestSeat, seated, withinSeat } from './study.js';
-import { desks, LOUNGE, STUDY, WALL, WIDTH, HEIGHT, pathTo, walkable } from './plan.js';
+import { clickedSeat, nearestSeat, seated, withinSeat } from './study.js';
+import { defaultPlan, passageTarget } from './plan.js';
 import { camera, floorPoint, paint } from './view.js';
 import { makeBackdrop } from './art.js';
 
-export function mountSchool(canvas, positions, assets, name, onChange, study) {
+export function mountSchool(canvas, positions, assets, name, onChange, study, plan = defaultPlan) {
+    const { desks, loungeSpawn: LOUNGE, studySpawn: STUDY, wallX: WALL, width: WIDTH, height: HEIGHT, pathTo, walkable, sitRange } = plan;
     const hero = { ...positions.players.get(positions.userId), me: true, isMoving: false, jumping: false };
     if (!walkable(hero.x, hero.y)) throw new Error('복원된 위치를 확인할 수 없어요.');
-    const background = makeBackdrop(assets, name);
+    const background = makeBackdrop(assets, name, plan);
     const ctx = canvas.getContext('2d');
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
     const keys = new Set();
@@ -26,9 +27,9 @@ export function mountSchool(canvas, positions, assets, name, onChange, study) {
     const nextSeat = () => {
         if (selected) {
             const seat = desks[selected - 1];
-            return withinSeat(hero, seat) && available(seat.id) ? seat : null;
+            return seat && withinSeat(hero, seat, sitRange) && available(seat.id) ? seat : null;
         }
-        return nearestSeat(hero, 80, available);
+        return nearestSeat(hero, sitRange, available, desks);
     };
     const available = id => {
         const { me, public: roomStudy } = study.snapshot();
@@ -42,7 +43,7 @@ export function mountSchool(canvas, positions, assets, name, onChange, study) {
     const status = () => onChange({ lounge, overview, zoom, selected, nearby, locked: locked() });
     const sit = () => {
         const seat = nextSeat();
-        if (!seat || !withinSeat(hero, seat) || locked()) return;
+        if (!seat || !withinSeat(hero, seat, sitRange) || locked()) return;
         stop();
         // 같은 소켓에서 마지막 위치를 착석 요청보다 먼저 보낸다.
         positions.move(hero);
@@ -126,12 +127,12 @@ export function mountSchool(canvas, positions, assets, name, onChange, study) {
                 const seat = occupied.get(actor.userId);
                 const desk = desks[seat?.seatId - 1];
                 if (!desk || !seated(seat.state)) return actor;
-                return { ...actor, x: desk.x, y: desk.y + (desk.facing === 'up' ? -26 : 26),
+                return { ...actor, x: desk.x, y: desk.coverY,
                     direction: desk.facing, isMoving: false, jumpStart: null, seat: seat.state };
             });
-            view = camera(actors[0], width, height, zoom, overview);
+            view = camera(actors[0], width, height, zoom, overview, plan);
             paint(ctx, background, assets, view, dpr, actors, path, overview, now, reduced.matches,
-                seats, selected ?? nearby);
+                seats, selected ?? nearby, plan);
             dirty = false;
         }
         frame = requestAnimationFrame(tick);
@@ -163,17 +164,15 @@ export function mountSchool(canvas, positions, assets, name, onChange, study) {
         const rect = canvas.getBoundingClientRect();
         const point = floorPoint(view, event.clientX - rect.left, event.clientY - rect.top);
         if (point.x < 0 || point.y < 0 || point.x >= WIDTH || point.y >= HEIGHT) return;
-        const seat = !overview && nearestSeat(point, 47);
+        const seat = !overview && clickedSeat(point, plan);
         if (seat) {
             selected = seat.id;
             dirty = true;
             status();
             if (!available(seat.id) || locked()) return;
-            if (withinSeat(hero, seat) && !hero.isMoving) sit();
+            if (withinSeat(hero, seat, sitRange) && !hero.isMoving) sit();
             else go(seat, seat.id);
-        } else if (Math.abs(point.x - WALL) < 100 && Math.abs(point.y - 225) < 28) {
-            go(point.x < WALL ? LOUNGE : STUDY);
-        } else go(point);
+        } else go(passageTarget(plan, point) ?? point);
     };
     const jump = () => {
         focus();
@@ -191,7 +190,7 @@ export function mountSchool(canvas, positions, assets, name, onChange, study) {
     };
     const keyDown = event => {
         if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
-        if (event.isComposing || event.target.closest?.('input, textarea, select, [contenteditable], [data-study-panel]')) return;
+        if (event.isComposing || event.target.closest?.('input, textarea, select, [contenteditable], [data-study-panel], dialog, [role="dialog"]')) return;
         const code = event.code;
         if (code === 'KeyM' || (code === 'Escape' && overview)) {
             if (!event.repeat) toggleMap();
