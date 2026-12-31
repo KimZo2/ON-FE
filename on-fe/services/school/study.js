@@ -5,12 +5,22 @@ const DAY = 86400000;
 const KST = 9 * 3600000;
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 export const seated = state => state === 'FOCUS' || state === 'PAUSED';
-export const withinSeat = (point, seat) => distance(point, seat) <= SIT_RANGE;
+export const shouldPromptSeatKeep = (me, isFriendRoom = false) => Boolean(!isFriendRoom && me?.confirmUntil != null);
+export const withinSeat = (point, seat, range = SIT_RANGE) => distance(point, seat) <= range;
 
-export function nearestSeat(point, radius, available = () => true) {
+export function clickedSeat(point, plan) {
+    if (plan.kind !== 'club') return nearestSeat(point, 47, () => true, plan.desks);
+    return plan.desks.find(seat => {
+        const [l, t, r, b] = seat.bounds;
+        return (point.x >= l && point.x < r && point.y >= t && point.y < b)
+            || (Math.abs(point.x - seat.x) <= 20 && point.y >= b && point.y <= seat.y + 12);
+    }) ?? null;
+}
+
+export function nearestSeat(point, radius, available = () => true, seatList = desks) {
     let best = null;
     let nearest = radius;
-    for (const seat of desks) {
+    for (const seat of seatList) {
         const d = distance(point, seat);
         if (d <= nearest && available(seat.id)) {
             best = seat;

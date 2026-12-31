@@ -14,7 +14,18 @@ const nextConfig = {
   },
   // 외부 패키지를 트랜스파일하지 않도록 설정
   transpilePackages: [],
-  reactStrictMode: false
+  reactStrictMode: false,
+  async headers() {
+    return [
+      {
+        source: '/invite',
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Cache-Control', value: 'no-store' }
+        ]
+      }
+    ];
+  }
 
   // // 실험적 기능 (필요한 경우)
   // experimental: {

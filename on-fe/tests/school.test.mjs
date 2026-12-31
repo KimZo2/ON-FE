@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { advance } from '../services/plaza/movement.js';
-import { WIDTH, WALL, STUDY, LOUNGE, desks, cushions, furniture, walkable, pathTo } from '../services/school/plan.js';
+import { clickedSeat } from '../services/school/study.js';
+import { passageGeometry, passageTarget, getRoomPlan, listClubLayoutIds, WIDTH, WALL, STUDY, LOUNGE, desks, cushions, furniture, walkable, pathTo } from '../services/school/plan.js';
 import { camera, floorPoint, spread } from '../services/school/view.js';
 
 function walk(from, to) {
@@ -88,4 +89,74 @@ test('휴대폰 가장자리와 가구 옆에서는 화면이나 통로를 벗�
         assert.ok(visible.length <= 2);
     }
     assert.equal(crowd(40, STUDY, 390, 844)[0].extra, 37);
+});
+
+test('착석 가림선은 접근 위치와 별개로 상판 또는 등받이에 맞는다', () => {
+    for (const unit of furniture) {
+        if (unit.kind === 'table') {
+            for (const { x, d } of unit.places) {
+                const seat = desks.find(s => s.x === x && s.y === unit.y + d * 109);
+                assert.equal(seat.facing, d < 0 ? 'down' : 'up');
+                const edge = unit.y + (d < 0 ? -99 / 2 : 76 - 56 / 2);
+                assert.ok(Math.abs(seat.coverY - edge) <= 3);
+            }
+        } else if (unit.kind === 'desk') {
+            const seat = desks.find(s => s.x === unit.x && s.y === unit.y + 44);
+            assert.equal(seat.facing, 'up');
+            assert.equal(seat.coverY, unit.y - 11);
+        }
+    }
+});
+
+test('친구 방 모든 좌석은 접근점 대신 개별 책상 그림의 등받이에 맞춘다', () => {
+    for (const id of listClubLayoutIds()) {
+        const plan = getRoomPlan(id);
+        for (const seat of plan.desks) {
+            const desk = plan.furniture.find(p => p.kind === 'desk' && p.x === seat.x && p.y === seat.deskY);
+            assert.equal(seat.facing, 'up');
+            assert.equal(desk.span, 103);
+            assert.equal(seat.span, desk.span);
+            assert.ok(Math.abs((desk.y - seat.coverY) / desk.span - 11 / 103) < 1e-6);
+        }
+    }
+});
+
+test('간판 양쪽과 아래 가장자리 클릭이 정원별 간판 높이를 따른다', () => {
+    for (const id of [undefined, ...listClubLayoutIds()]) {
+        const plan = getRoomPlan(id);
+        const y = plan.capacity <= 4 ? 276 : plan.capacity <= 6 ? 250 : 225;
+        assert.equal(passageGeometry(plan).signY, y);
+        for (const dy of [-22, 0, 23]) {
+            assert.equal(passageTarget(plan, { x: plan.wallX - 34, y: y + dy }), plan.loungeSpawn);
+            assert.equal(passageTarget(plan, { x: plan.wallX + 34, y: y + dy }), plan.studySpawn);
+        }
+        assert.equal(passageTarget(plan, { x: plan.wallX + 34, y: y + 30 }), null);
+    }
+});
+
+test('상판 양쪽 끝과 의자, 접근점은 같은 좌석이며 통로 바닥은 선택하지 않는다', () => {
+    for (const id of listClubLayoutIds()) {
+        const plan = getRoomPlan(id);
+        for (const seat of plan.desks) {
+            const [l, t, r, b] = seat.bounds;
+            assert.equal(seat.y - seat.deskY, 44);
+            assert.equal(plan.walkable(seat.x, seat.y), true);
+            for (const x of [l, seat.x, r - 1]) {
+                for (const y of [t, seat.deskY, b - 1]) {
+                    assert.equal(plan.walkable(x, y), false);
+                    assert.equal(clickedSeat({ x, y }, plan), seat);
+                }
+            }
+            for (const y of [seat.coverY, seat.deskY + 20, seat.y]) {
+                assert.equal(clickedSeat({ x: seat.x, y }, plan), seat);
+            }
+            for (const x of [l - 1, r]) {
+                const p = { x, y: seat.deskY };
+                if (plan.walkable(x, p.y)) assert.equal(clickedSeat(p, plan), null);
+                else assert.ok(clickedSeat(p, plan));
+            }
+        }
+    }
+    const school = getRoomPlan();
+    assert.equal(clickedSeat(school.desks[0], school), school.desks[0]);
 });

@@ -1,0 +1,62 @@
+.screen {
+    display: grid;
+    place-items: center;
+    min-height: 100dvh;
+    padding: 16px;
+    background: #bbe4ff url('/plaza/campus.webp') 33.3% center / cover;
+    color: #183f35;
+    font-size: 16px;
+    line-height: 1.5;
+}
+
+.panel {
+    padding: 26px 22px;
+    width: min(100%, 400px);
+    border-radius: 20px;
+    text-align: center;
+    background: #fffdf4;
+    box-shadow: 0 8px 20px #17352840;
+    word-break: keep-all;
+    display: grid;
+    gap: 12px;
+}
+
+.badge {
+    display: inline-block;
+    margin: 0 auto;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: #e4efe4;
+    color: #183f35;
+    font-size: 12px;
+    font-weight: bold;
+}
+
+.panel h1 { font-size: 22px; font-weight: bold; }
+.meta { font-size: 15px; font-weight: 700; color: #245143; }
+.note { font-size: 13px; color: #466659; }
+.alert { font-size: 14px; font-weight: bold; color: #a52d22; }
+
+.actions {
+    display: grid;
+    gap: 8px;
+    margin-top: 6px;
+}
+
+.actions a, .actions button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    font-weight: bold;
+    padding: 10px 16px;
+    background: #e0efdf;
+    color: #183f35;
+    border-radius: 10px;
+    cursor: pointer;
+}
+
+.actions .primary { background: #ffdc61; }
+.actions button:disabled { opacity: 0.6; cursor: default; }
+.actions a:hover, .actions button:not(:disabled):hover { background: #ffea92; }
+.actions a:focus-visible, .actions button:focus-visible { outline: 3px solid #166bb0; outline-offset: 2px; }

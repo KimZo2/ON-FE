@@ -1,10 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { loadArt } from '@/services/school/art';
 import { mountSchool } from '@/services/school/walk';
+import { getRoomPlan } from '@/services/school/plan';
+import { clearStudyTimer, studyTimerKey } from '@/services/school/study';
+import { copyFriendInvite, previewFriendInvite } from '@/apis/client/guestService';
+import {
+    buildInviteUrl,
+    isFriendRoomEnabled,
+    isFriendRoomMeta,
+    parseInviteInput
+} from '@/services/connection/friendRoom';
 import s from './school.module.css';
 import StudyPanel from './StudyPanel';
-import { clearStudyTimer, studyTimerKey } from '@/services/school/study';
 
 function Icon({ type }) {
     const paths = {
@@ -13,6 +21,8 @@ function Icon({ type }) {
         left: 'M20 12H4m7-7-7 7 7 7',
         right: 'M4 12h16m-7-7 7 7-7 7',
         map: 'M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16M15 5v16',
+        link: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
+        swap: 'M7 16V4m0 0-3 3m3-3 3 3m7 1v12m0 0-3-3m3 3 3-3',
         people: 'M2 20v-2a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v2M16 4a3 3 0 0 1 0 6m2 3a5 5 0 0 1 4 5v2'
     };
     return (
@@ -24,19 +34,237 @@ function Icon({ type }) {
     );
 }
 
-export default function SchoolRoom({ positions, study, room, leave }) {
+function formatPlannedEnd(iso) {
+    if (!iso) return '';
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+}
+
+function InviteDialog({ dialogRef, room, onClose }) {
+    const [busy, setBusy] = useState(false);
+    const [inviteUrl, setInviteUrl] = useState('');
+    const [status, setStatus] = useState('');
+    const [error, setError] = useState('');
+    const abortRef = useRef(null);
+
+    useEffect(() => () => abortRef.current?.abort(), []);
+
+    const handleCopy = async () => {
+        if (busy) return;
+        abortRef.current?.abort();
+        const controller = new AbortController();
+        abortRef.current = controller;
+        setBusy(true);
+        setError('');
+        setStatus('');
+        try {
+            const { inviteToken } = await copyFriendInvite(controller.signal, room.roomId);
+            const url = buildInviteUrl(window.location.origin, inviteToken);
+            setInviteUrl(url);
+            try {
+                await navigator.clipboard.writeText(url);
+                setStatus('초대 링크를 복사했어요.');
+            } catch {
+                setStatus('자동 복사가 지원되지 않아요. 아래 주소창에서 직접 복사해 주세요.');
+            }
+        } catch (err) {
+            if (!controller.signal.aborted) {
+                setError(err.status === 403 ? '방장만 초대 링크를 다시 복사할 수 있어요.' : (err.message || '초대 링크를 불러오지 못했어요.'));
+            }
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const plannedEnd = formatPlannedEnd(room.meetingEndsAt);
+
+    return (
+        <dialog ref={dialogRef} className={s.modal} aria-labelledby="invite-dialog-title" onClose={() => {
+            abortRef.current?.abort();
+            setInviteUrl('');
+            setStatus('');
+            setError('');
+            onClose();
+        }}>
+            <div className={s.modalCard}>
+                <div className={s.modalHead}>
+                    <h2 id="invite-dialog-title">친구 방 초대</h2>
+                    <button type="button" onClick={() => dialogRef.current?.close()}>닫기</button>
+                </div>
+                <p className={s.modalMeta}>
+                    <strong>{room.roomName}</strong> · 개인석 {room.roomMaximumPersonCnt}석
+                    {plannedEnd ? ` · 예정 종료 ${plannedEnd}` : ''}
+                </p>
+                <p className={s.modalNote}>
+                    4-1 내부 검증용 친구 방이에요. 초대 링크에는 복구 코드가 포함되지 않으며, 시간 연장·자동 종료·30일 보관·방장 복구는 아직 적용되지 않았어요.
+                </p>
+                <button type="button" className={s.modalPrimary} disabled={busy} onClick={handleCopy}>
+                    {busy ? '링크 확인 중…' : '초대 링크 복사'}
+                </button>
+                {status && <p className={s.modalStatus} role="status">{status}</p>}
+                {error && <p className={s.modalError} role="alert">{error}</p>}
+                {inviteUrl && (
+                    <label className={s.modalField}>
+                        공유 링크 (직접 복사 가능)
+                        <input readOnly value={inviteUrl} onFocus={event => event.target.select()} />
+                    </label>
+                )}
+            </div>
+        </dialog>
+    );
+}
+
+function SwitchDialog({ dialogRef, currentRoomId, switchRoom, onClose }) {
+    const [input, setInput] = useState('');
+    const [preview, setPreview] = useState(null);
+    const [token, setToken] = useState('');
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+    const abortRef = useRef(null);
+
+    useEffect(() => () => abortRef.current?.abort(), []);
+
+    const reset = () => {
+        abortRef.current?.abort();
+        setInput('');
+        setPreview(null);
+        setToken('');
+        setBusy(false);
+        setError('');
+    };
+
+    const handlePreview = async event => {
+        event.preventDefault();
+        if (busy) return;
+        const parsed = parseInviteInput(input);
+        if (!parsed) {
+            setError('유효한 초대 주소(/invite#t=...)를 입력해 주세요.');
+            return;
+        }
+        abortRef.current?.abort();
+        const controller = new AbortController();
+        abortRef.current = controller;
+        setBusy(true);
+        setError('');
+        setPreview(null);
+        try {
+            const data = await previewFriendInvite(controller.signal, parsed);
+            setToken(parsed);
+            setPreview(data);
+        } catch (err) {
+            if (!controller.signal.aborted) setError(err.message || '초대 정보를 확인할 수 없어요.');
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const handleSwitch = async () => {
+        if (busy || !preview || !token) return;
+        if (preview.roomId === currentRoomId) {
+            setError('이미 현재 방에 참여 중이에요.');
+            return;
+        }
+        abortRef.current?.abort();
+        const controller = new AbortController();
+        abortRef.current = controller;
+        setBusy(true);
+        setError('');
+        try {
+            await switchRoom({ roomId: preview.roomId, inviteToken: token, baseRoom: preview, signal: controller.signal });
+            if (!controller.signal.aborted) dialogRef.current?.close();
+        } catch (err) {
+            if (!controller.signal.aborted) {
+                const baseMessage = err.message || '새 방 입장에 실패했어요.';
+                setError(baseMessage.includes('현재 방') ? baseMessage : `${baseMessage} 현재 방과 자리·시계는 유지되고 있어요.`);
+            }
+        } finally {
+            if (abortRef.current === controller) setBusy(false);
+        }
+    };
+
+    return (
+        <dialog ref={dialogRef} className={s.modal} aria-labelledby="switch-dialog-title" onClose={() => {
+            reset();
+            onClose();
+        }}>
+            <div className={s.modalCard}>
+                <div className={s.modalHead}>
+                    <h2 id="switch-dialog-title">초대 링크로 방 전환</h2>
+                    <button type="button" onClick={() => dialogRef.current?.close()}>닫기</button>
+                </div>
+                <p className={s.modalNote}>
+                    새 방에 최종 입장하기 전까지 현재 방·자리·시계를 유지해요. 만석·무효 초대·오류가 나면 지금 방에 그대로 남아요.
+                </p>
+                <form onSubmit={handlePreview} className={s.modalForm}>
+                    <label className={s.modalField}>
+                        초대 링크
+                        <input
+                            type="text"
+                            value={input}
+                            onChange={event => { setInput(event.target.value); setPreview(null); setError(''); }}
+                            placeholder="https://.../invite#t=..."
+                            disabled={busy}
+                        />
+                    </label>
+                    <button type="submit" disabled={busy || !input.trim()}>
+                        {busy && !preview ? '초대 확인 중…' : '초대 미리보기'}
+                    </button>
+                </form>
+                {preview && (
+                    <div className={s.modalPreview} role="status">
+                        <strong>{preview.name}</strong>
+                        <p>
+                            개인석 {preview.maxParticipants}석
+                            {Number.isInteger(preview.currentParticipants)
+                                ? ` · 현재 ${preview.currentParticipants} / ${preview.maxParticipants}명`
+                                : ''}
+                        </p>
+                        <p className={s.modalWarn}>새 방에 들어가면 현재 자리와 공부 기록이 정산돼요.</p>
+                        <button type="button" className={s.modalPrimary} disabled={busy} onClick={handleSwitch}>
+                            {busy ? '방 이동 중…' : '이 방으로 전환'}
+                        </button>
+                    </div>
+                )}
+                {error && <p className={s.modalError} role="alert">{error}</p>}
+            </div>
+        </dialog>
+    );
+}
+
+export default function SchoolRoom({ positions, study, room, leave, switchRoom }) {
     const canvas = useRef(null);
     const controls = useRef(null);
+    const inviteDialog = useRef(null);
+    const inviteTrigger = useRef(null);
+    const switchDialog = useRef(null);
+    const switchTrigger = useRef(null);
     const [view, setView] = useState(null);
     const [failed, setFailed] = useState(false);
     const [attempt, setAttempt] = useState(0);
+
+    const isFriend = isFriendRoomMeta(room);
+    const friendEnabled = isFriendRoomEnabled();
+    const plan = useMemo(() => {
+        try {
+            return getRoomPlan(room.layoutId);
+        } catch {
+            return null;
+        }
+    }, [room.layoutId]);
     const name = room.roomName;
     const timerKey = studyTimerKey(room.roomId, positions.userId);
 
     useEffect(() => {
+        if (!plan) {
+            setFailed(true);
+            return;
+        }
         let active = true;
-        loadArt().then(assets => {
-            if (active) controls.current = mountSchool(canvas.current, positions, assets, name, setView, study);
+        setFailed(false);
+        setView(null);
+        loadArt(plan.kind).then(assets => {
+            if (active) controls.current = mountSchool(canvas.current, positions, assets, name, setView, study, plan);
         }).catch(() => {
             if (active) setFailed(true);
         });
@@ -45,9 +273,9 @@ export default function SchoolRoom({ positions, study, room, leave }) {
             controls.current?.destroy();
             controls.current = null;
         };
-    }, [positions, name, attempt, study]);
+    }, [positions, name, attempt, study, plan]);
 
-    const place = view?.lounge ? '공용 휴게실' : name;
+    const place = view?.lounge ? (isFriend ? '친구 휴게실' : '공용 휴게실') : name;
     const occupants = [...positions.players.values()].map(p => p.nickname).join(', ');
     return (
         <main className={s.school} lang="ko" aria-label={name}>
@@ -60,7 +288,23 @@ export default function SchoolRoom({ positions, study, room, leave }) {
                         <span className="sr-only">참여자 {occupants}</span>
                     </span>
                 </section>
-                <Link href="/plaza" replace onClick={() => { clearStudyTimer(timerKey); leave(); }}><Icon type="exit" />광장으로</Link>
+                <div className={s.headerActions}>
+                    {isFriend && (
+                        <button ref={inviteTrigger} type="button" aria-haspopup="dialog"
+                            onClick={() => inviteDialog.current?.showModal()}>
+                            <Icon type="link" />초대 링크
+                        </button>
+                    )}
+                    {friendEnabled && switchRoom && (
+                        <button ref={switchTrigger} type="button" aria-haspopup="dialog"
+                            onClick={() => switchDialog.current?.showModal()}>
+                            <Icon type="swap" />방 전환
+                        </button>
+                    )}
+                    <Link href="/plaza" replace onClick={() => { clearStudyTimer(timerKey); leave(); }}>
+                        <Icon type="exit" />광장으로
+                    </Link>
+                </div>
             </header>
             {!view ? (
                 <div className={s.notice} role={failed ? 'alert' : 'status'}>
@@ -73,7 +317,8 @@ export default function SchoolRoom({ positions, study, room, leave }) {
                 </div>
             ) : (
                 <>
-                    <StudyPanel study={study} view={view} controls={controls} timerKey={timerKey} />
+                    <StudyPanel study={study} view={view} controls={controls} timerKey={timerKey}
+                        plan={plan} isFriendRoom={isFriend} />
                     <button className={s.cross} disabled={view.locked} onClick={() => controls.current.cross()}>
                         <Icon type={view.lounge ? 'right' : 'left'} />
                         {view.lounge ? '자습실로 걷기' : '휴게실로 걷기'}
@@ -98,6 +343,14 @@ export default function SchoolRoom({ positions, study, room, leave }) {
                         )}
                     </section>
                 </>
+            )}
+            {isFriend && (
+                <InviteDialog dialogRef={inviteDialog} room={room}
+                    onClose={() => inviteTrigger.current?.focus({ preventScroll: true })} />
+            )}
+            {friendEnabled && switchRoom && (
+                <SwitchDialog dialogRef={switchDialog} currentRoomId={room.roomId} switchRoom={switchRoom}
+                    onClose={() => switchTrigger.current?.focus({ preventScroll: true })} />
             )}
         </main>
     );
