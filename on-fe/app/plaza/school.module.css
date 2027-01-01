@@ -205,9 +205,106 @@
 .modalStatus { font-size: 13px; font-weight: 600; color: #1d5b42; }
 .modalError { font-size: 13px; font-weight: 600; color: #a52d22; }
 
+.sideStack {
+    position: absolute;
+    z-index: 1;
+    top: calc(var(--top) + 54px);
+    right: 16px;
+    width: min(340px, calc(100% - 32px));
+    max-height: calc(100% - var(--top) - var(--bottom) - 114px);
+    overflow-y: auto;
+    display: grid;
+    gap: 8px;
+}
+
+.sideStack .studyPanel {
+    position: static;
+    top: auto;
+    right: auto;
+    width: 100%;
+    max-height: none;
+    overflow: visible;
+}
+
+.meetingPanel {
+    padding: 12px;
+    border: 1px solid #b5c9b9;
+    border-radius: 13px;
+    background: var(--paper);
+    box-shadow: 0 5px 18px #17352846;
+    font-size: 14px;
+    display: grid;
+    gap: 6px;
+    word-break: keep-all;
+}
+
+.meetingHead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.meetingCountdown {
+    font-size: 15px;
+    font-variant-numeric: tabular-nums;
+}
+
+.meetingSub {
+    margin: 2px 0 0;
+    font-size: 12px;
+    font-weight: 500;
+    color: #466659;
+}
+
+.extendBtn {
+    padding: 0 12px !important;
+    min-height: 44px;
+    background: var(--gold) !important;
+    color: var(--green);
+    box-shadow: none !important;
+    font-size: 13px;
+    white-space: nowrap;
+}
+
+.extendBtn:disabled {
+    background: #e3eee2 !important;
+    color: #6b847a !important;
+}
+
+.meetingHint {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 500;
+    color: #466659;
+}
+
+.meetingWarn {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: #fff1cc;
+    color: #7c3f0c;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
 @media (max-width: 710px) {
     .header { flex-wrap: wrap; row-gap: 6px; }
     .place { max-width: 100%; }
     .headerActions { gap: 5px; margin-left: auto; flex-wrap: wrap; }
     .headerActions button, .headerActions a { padding: 0 9px; font-size: 13px; }
+    .sideStack {
+        top: auto;
+        bottom: calc(var(--bottom) + 55px);
+        right: 10px;
+        width: min(338px, calc(100% - 20px));
+        max-height: min(50dvh, calc(100% - 176px));
+    }
+    .meetingPanel { padding: 9px; }
+}
+
+@media (max-width: 560px) {
+    .school[data-friend="true"] .cross { top: calc(var(--top) + 100px); }
 }

@@ -1,4 +1,6 @@
 // 초대 토큰과 활성 세션 인계는 브라우저 저장소에 쓰지 않고 현재 탭 메모리에만 보관한다.
+import { reconcileMeetingState } from './friendMeeting.js';
+
 const pendingEntries = new Map();
 let activeTransfer = null;
 let activeTransferTimer = null;
@@ -55,9 +57,23 @@ export function setActiveRoomTransfer(transfer, { ttlMs = DEFAULT_TRANSFER_TTL_M
     const dropIfCurrent = () => {
         if (activeTransfer === transfer) clearActiveRoomTransfer();
     };
+    const dropIfActive = () => {
+        if (activeTransfer === transfer && transfer.room?.meetingState !== 'RETAINED') {
+            clearActiveRoomTransfer();
+        }
+    };
     transfer.bind?.({
-        onClose: dropIfCurrent,
-        onExpired: dropIfCurrent
+        onClose: dropIfActive,
+        onExpired: dropIfActive,
+        onMeetingEvent: event => {
+            if (activeTransfer !== transfer) return;
+            const nextRoom = reconcileMeetingState(transfer.room, event);
+            transfer.room = nextRoom;
+            if (nextRoom?.meetingState === 'RETAINED') {
+                // 연결은 즉시 정리하되 RETAINED 메타를 유지해 /plaza/{roomId}에서 자동 재입장 없이 종료 화면으로 넘긴다.
+                transfer.connection?.detach?.();
+            }
+        }
     });
     if (Number.isFinite(ttlMs) && ttlMs > 0) {
         activeTransferTimer = setTimeout(dropIfCurrent, ttlMs);
@@ -75,6 +91,10 @@ export function consumeActiveRoomTransfer(roomId) {
     cleanupTransferWatchers();
     const transfer = activeTransfer;
     activeTransfer = null;
+    if (transfer.room?.meetingState === 'RETAINED') {
+        transfer.connection?.detach?.();
+        return transfer;
+    }
     if (!transfer.connection?.isStompConnected?.()) {
         transfer.connection?.detach?.();
         return null;

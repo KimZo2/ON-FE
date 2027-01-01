@@ -146,7 +146,9 @@ function CreateFriendRoomForm({ onCreated }) {
                     </div>
                 </fieldset>
                 <p className={s.scopeNote}>
-                    4-1 내부 검증 범위예요. 시간 연장, 자동 종료, 30일 보관, 방장 복구는 아직 적용되지 않았어요.
+                    생성 즉시 선택한 시간으로 모임이 시작돼요. 종료 30분 전부터 2시간씩 연장할 수 있고,
+                    종료 후 30일간 보관돼요(기한 만료 시 방과 기존 자료 삭제).
+                    방장 권한 복구·관리(4-3)와 추가 자료 기능은 아직 제공되지 않아요.
                 </p>
                 {error && <p className={s.formError} role="alert">{error}</p>}
                 <button type="submit" className={s.primary} disabled={submitting}>
@@ -182,6 +184,7 @@ function WalkablePlaza({ guest, room, rooms, refreshRooms, color }) {
     const handleFriendCreated = useCallback(created => {
         if (entering.current) return;
         entering.current = true;
+        const receivedAt = performance.now();
         setPendingEntry(created.roomId, {
             room: {
                 roomId: created.roomId,
@@ -191,7 +194,13 @@ function WalkablePlaza({ guest, room, rooms, refreshRooms, color }) {
                 layoutId: created.layoutId,
                 maxParticipants: created.maxParticipants,
                 roomMaximumPersonCnt: created.maxParticipants,
-                meetingEndsAt: created.meetingEndsAt
+                durationHours: created.durationHours ?? 4,
+                meetingId: created.meetingId ?? null,
+                meetingState: created.meetingState ?? (created.meetingEndsAt ? 'ACTIVE' : null),
+                meetingEndsAt: created.meetingEndsAt ?? null,
+                retainUntil: created.retainUntil ?? null,
+                serverNow: created.serverNow ?? null,
+                serverClockReceivedAt: created.serverNow ? receivedAt : null
             },
             isHost: true
         });

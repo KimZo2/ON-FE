@@ -34,6 +34,16 @@
 
 .panel h1 { font-size: 22px; font-weight: bold; }
 .meta { font-size: 15px; font-weight: 700; color: #245143; }
+.statusBox {
+    padding: 12px;
+    border-radius: 12px;
+    background: #eef5ec;
+    display: grid;
+    gap: 4px;
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+}
+.statusBox p { font-size: 13px; color: #245143; }
 .note { font-size: 13px; color: #466659; }
 .alert { font-size: 14px; font-weight: bold; color: #a52d22; }
 

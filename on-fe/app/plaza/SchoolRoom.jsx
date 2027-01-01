@@ -4,13 +4,19 @@ import { loadArt } from '@/services/school/art';
 import { mountSchool } from '@/services/school/walk';
 import { getRoomPlan } from '@/services/school/plan';
 import { clearStudyTimer, studyTimerKey } from '@/services/school/study';
-import { copyFriendInvite, previewFriendInvite } from '@/apis/client/guestService';
+import { copyFriendInvite, extendFriendMeeting, previewFriendInvite } from '@/apis/client/guestService';
 import {
     buildInviteUrl,
     isFriendRoomEnabled,
     isFriendRoomMeta,
     parseInviteInput
 } from '@/services/connection/friendRoom';
+import {
+    evaluateMeetingClock,
+    formatMeetingTimeKo,
+    formatRemainingDuration,
+    formatRetainDateKo
+} from '@/services/connection/friendMeeting';
 import s from './school.module.css';
 import StudyPanel from './StudyPanel';
 
@@ -34,11 +40,135 @@ function Icon({ type }) {
     );
 }
 
-function formatPlannedEnd(iso) {
-    if (!iso) return '';
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) return '';
-    return date.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+function MeetingPanel({ room, study, updateMeeting, meetingNotice }) {
+    const [now, setNow] = useState(() => performance.now());
+    const [extending, setExtending] = useState(false);
+    const [localNotice, setLocalNotice] = useState('');
+    const [error, setError] = useState('');
+    const extendingRef = useRef(false);
+    const abortRef = useRef(null);
+
+    useEffect(() => {
+        const tick = () => setNow(performance.now());
+        const timer = setInterval(tick, 500);
+        document.addEventListener('visibilitychange', tick);
+        return () => {
+            clearInterval(timer);
+            document.removeEventListener('visibilitychange', tick);
+            abortRef.current?.abort();
+        };
+    }, []);
+
+    useEffect(() => {
+        abortRef.current?.abort();
+        extendingRef.current = false;
+        setExtending(false);
+        setLocalNotice('');
+        setError('');
+    }, [room.roomId, room.meetingId]);
+
+    useEffect(() => {
+        if (meetingNotice) {
+            setLocalNotice(meetingNotice);
+            setError('');
+        }
+    }, [meetingNotice]);
+
+    const clock = evaluateMeetingClock(room, now);
+    const plannedEnd = formatMeetingTimeKo(room.meetingEndsAt);
+    const isConnected = study?.connection?.isStompConnected?.() ?? true;
+    const canRequestExtend = Boolean(
+        clock.canExtend
+        && isConnected
+        && !extending
+        && room.meetingId
+        && room.meetingEndsAt
+    );
+
+    const handleExtend = async () => {
+        if (extendingRef.current || !canRequestExtend) return;
+        extendingRef.current = true;
+        setExtending(true);
+        setError('');
+        setLocalNotice('');
+        abortRef.current?.abort();
+        const controller = new AbortController();
+        abortRef.current = controller;
+
+        try {
+            const result = await extendFriendMeeting(controller.signal, room.roomId, {
+                meetingId: room.meetingId,
+                expectedEndsAt: room.meetingEndsAt
+            });
+            if (controller.signal.aborted) return;
+            updateMeeting?.(result, { notice: '모임이 2시간 연장되었어요.' });
+            setLocalNotice('모임이 2시간 연장되었어요.');
+        } catch (err) {
+            if (controller.signal.aborted) return;
+            if (err.code === 'MEETING_ALREADY_EXTENDED') {
+                // 이미 다른 참가자가 연장한 경우 재시도하지 않고 최신 상태만 동기화한다.
+                if (err.data) updateMeeting?.(err.data, { notice: err.message });
+                setLocalNotice(err.message);
+            } else if (err.code === 'MEETING_ENDED') {
+                updateMeeting?.({
+                    ...(err.data || {}),
+                    type: 'ENDED',
+                    roomId: room.roomId,
+                    meetingId: room.meetingId
+                });
+            } else if (err.code === 'MEETING_EXTEND_TOO_EARLY') {
+                if (err.data) updateMeeting?.(err.data);
+                setError(err.message);
+            } else {
+                setError(err.message || '모임 연장에 실패했어요. 잠시 후 다시 시도해 주세요.');
+            }
+        } finally {
+            extendingRef.current = false;
+            if (!controller.signal.aborted) setExtending(false);
+        }
+    };
+
+    const hasClock = clock.remainingMs !== null;
+
+    return (
+        <section className={s.meetingPanel} aria-label="친구 방 모임 시간">
+            <div className={s.meetingHead}>
+                <div>
+                    <strong className={s.meetingCountdown}>
+                        {hasClock
+                            ? (clock.isEnded ? '모임 종료 확인 중…' : `남은 시간 ${formatRemainingDuration(clock.remainingMs)}`)
+                            : '모임 진행 중'}
+                    </strong>
+                    {plannedEnd && !clock.isEnded && (
+                        <p className={s.meetingSub}>예정 종료 {plannedEnd}</p>
+                    )}
+                </div>
+                <button
+                    type="button"
+                    className={s.extendBtn}
+                    disabled={!canRequestExtend}
+                    onClick={handleExtend}
+                    aria-describedby="meeting-extend-hint"
+                >
+                    {extending ? '연장 중…' : '2시간 연장'}
+                </button>
+            </div>
+            <p id="meeting-extend-hint" className={s.meetingHint}>
+                {clock.isEnded
+                    ? '모임 시간이 끝났어요. 종료 처리를 기다리고 있어요.'
+                    : clock.canExtend
+                        ? '지금 2시간 연장할 수 있어요.'
+                        : '종료 30분 전부터 2시간씩 연장할 수 있어요.'}
+            </p>
+            {clock.isFiveMinuteWarning && (
+                <p className={s.meetingWarn} role="status">
+                    모임 종료까지 5분 미만 남았어요. 계속 공부하려면 2시간 연장해 주세요.
+                </p>
+            )}
+            {localNotice && <p className={s.modalStatus} role="status">{localNotice}</p>}
+            {error && <p className={s.modalError} role="alert">{error}</p>}
+        </section>
+    );
 }
 
 function InviteDialog({ dialogRef, room, onClose }) {
@@ -77,7 +207,7 @@ function InviteDialog({ dialogRef, room, onClose }) {
         }
     };
 
-    const plannedEnd = formatPlannedEnd(room.meetingEndsAt);
+    const plannedEnd = formatMeetingTimeKo(room.meetingEndsAt);
 
     return (
         <dialog ref={dialogRef} className={s.modal} aria-labelledby="invite-dialog-title" onClose={() => {
@@ -97,7 +227,8 @@ function InviteDialog({ dialogRef, room, onClose }) {
                     {plannedEnd ? ` · 예정 종료 ${plannedEnd}` : ''}
                 </p>
                 <p className={s.modalNote}>
-                    4-1 내부 검증용 친구 방이에요. 초대 링크에는 복구 코드가 포함되지 않으며, 시간 연장·자동 종료·30일 보관·방장 복구는 아직 적용되지 않았어요.
+                    종료 30분 전부터 2시간씩 연장할 수 있고, 종료 후 30일간 보관돼요(기한 만료 시 방과 기존 자료 삭제).
+                    초대 링크에는 복구 코드가 포함되지 않으며, 방장 권한 복구·관리(4-3)는 아직 제공되지 않아요.
                 </p>
                 <button type="button" className={s.modalPrimary} disabled={busy} onClick={handleCopy}>
                     {busy ? '링크 확인 중…' : '초대 링크 복사'}
@@ -151,7 +282,7 @@ function SwitchDialog({ dialogRef, currentRoomId, switchRoom, onClose }) {
         try {
             const data = await previewFriendInvite(controller.signal, parsed);
             setToken(parsed);
-            setPreview(data);
+            setPreview({ ...data, serverClockReceivedAt: performance.now() });
         } catch (err) {
             if (!controller.signal.aborted) setError(err.message || '초대 정보를 확인할 수 없어요.');
         } finally {
@@ -159,8 +290,11 @@ function SwitchDialog({ dialogRef, currentRoomId, switchRoom, onClose }) {
         }
     };
 
+    const previewClock = preview ? evaluateMeetingClock(preview) : null;
+    const isPreviewExpired = Boolean(previewClock?.isRetentionExpired);
+
     const handleSwitch = async () => {
-        if (busy || !preview || !token) return;
+        if (busy || !preview || !token || isPreviewExpired) return;
         if (preview.roomId === currentRoomId) {
             setError('이미 현재 방에 참여 중이에요.');
             return;
@@ -220,8 +354,21 @@ function SwitchDialog({ dialogRef, currentRoomId, switchRoom, onClose }) {
                                 ? ` · 현재 ${preview.currentParticipants} / ${preview.maxParticipants}명`
                                 : ''}
                         </p>
+                        {isPreviewExpired ? (
+                            <p className={s.modalError} role="alert">
+                                30일 보관 기한이 만료되어 더 이상 입장할 수 없어요.
+                            </p>
+                        ) : (
+                            preview.meetingState === 'RETAINED' && (
+                                <p className={s.modalNote}>
+                                    모임 종료 · 보관 중
+                                    {preview.retainUntil ? ` (${formatRetainDateKo(preview.retainUntil)}까지)` : ''}
+                                    · 입장 시 {preview.durationHours || 4}시간으로 새 모임이 시작돼요.
+                                </p>
+                            )
+                        )}
                         <p className={s.modalWarn}>새 방에 들어가면 현재 자리와 공부 기록이 정산돼요.</p>
-                        <button type="button" className={s.modalPrimary} disabled={busy} onClick={handleSwitch}>
+                        <button type="button" className={s.modalPrimary} disabled={busy || isPreviewExpired} onClick={handleSwitch}>
                             {busy ? '방 이동 중…' : '이 방으로 전환'}
                         </button>
                     </div>
@@ -232,7 +379,7 @@ function SwitchDialog({ dialogRef, currentRoomId, switchRoom, onClose }) {
     );
 }
 
-export default function SchoolRoom({ positions, study, room, leave, switchRoom }) {
+export default function SchoolRoom({ positions, study, room, leave, switchRoom, updateMeeting, meetingNotice }) {
     const canvas = useRef(null);
     const controls = useRef(null);
     const inviteDialog = useRef(null);
@@ -278,7 +425,7 @@ export default function SchoolRoom({ positions, study, room, leave, switchRoom }
     const place = view?.lounge ? (isFriend ? '친구 휴게실' : '공용 휴게실') : name;
     const occupants = [...positions.players.values()].map(p => p.nickname).join(', ');
     return (
-        <main className={s.school} lang="ko" aria-label={name}>
+        <main className={s.school} data-friend={isFriend ? 'true' : undefined} lang="ko" aria-label={name}>
             <canvas ref={canvas} tabIndex={0} aria-label={place + ' 이동 지도'} aria-describedby="how-to-walk" />
             <header className={s.header}>
                 <section className={s.place}>
@@ -317,8 +464,22 @@ export default function SchoolRoom({ positions, study, room, leave, switchRoom }
                 </div>
             ) : (
                 <>
-                    <StudyPanel study={study} view={view} controls={controls} timerKey={timerKey}
-                        plan={plan} isFriendRoom={isFriend} />
+                    {isFriend ? (
+                        <div className={s.sideStack}>
+                            <MeetingPanel
+                                key={`${room.roomId}:${room.meetingId || ''}`}
+                                room={room}
+                                study={study}
+                                updateMeeting={updateMeeting}
+                                meetingNotice={meetingNotice}
+                            />
+                            <StudyPanel study={study} view={view} controls={controls} timerKey={timerKey}
+                                plan={plan} isFriendRoom={isFriend} />
+                        </div>
+                    ) : (
+                        <StudyPanel study={study} view={view} controls={controls} timerKey={timerKey}
+                            plan={plan} isFriendRoom={isFriend} />
+                    )}
                     <button className={s.cross} disabled={view.locked} onClick={() => controls.current.cross()}>
                         <Icon type={view.lounge ? 'right' : 'left'} />
                         {view.lounge ? '자습실로 걷기' : '휴게실로 걷기'}

@@ -1,12 +1,21 @@
 const SERVER = process.env.NEXT_PUBLIC_BE_SERVER_URL || '';
 
 const FRIEND_ERRORS = {
-    INVALID_INVITE: '유효하지 않거나 만료된 초대 링크예요.',
-    CLOSED_OR_NOT_FOUND: '방이 종료되었거나 존재하지 않아요.',
+    INVALID_INVITE: '방이나 초대 링크를 찾을 수 없거나 만료되었어요.',
+    INVITE_INVALID: '방이나 초대 링크를 찾을 수 없거나 만료되었어요.',
+    CLOSED_OR_NOT_FOUND: '방을 찾을 수 없거나 만료되었어요.',
     FULL: '지금은 방이 가득 찼어요.',
     FORBIDDEN: '이 방의 초대를 확인할 권한이 없어요.',
     FEATURE_DISABLED: '친구 방 기능을 사용할 수 없는 환경이에요.',
-    INVALID_REQUEST: '입력한 방 정보를 다시 확인해 주세요.'
+    INVALID_REQUEST: '입력한 방 정보를 다시 확인해 주세요.',
+    MEETING_ALREADY_EXTENDED: '다른 참가자가 이미 모임을 연장했어요. 최신 종료 시각을 반영했어요.',
+    MEETING_EXTEND_TOO_EARLY: '종료 30분 전부터 2시간 연장할 수 있어요.',
+    MEETING_ENDED: '모임 시간이 이미 종료되었어요.'
+};
+
+const EXTEND_MEETING_ERRORS = {
+    ACCESS_DENIED: '현재 이 방에 연결된 참가자만 연장할 수 있어요.',
+    SECURITY_001: '현재 이 방에 연결된 참가자만 연장할 수 있어요.'
 };
 
 async function parseErrorBody(response) {
@@ -17,34 +26,39 @@ async function parseErrorBody(response) {
     }
 }
 
-function makeHttpError(status, body, fallback) {
-    const code = body?.code || body?.data?.code || body?.error || null;
-    const message = (code && Object.hasOwn(FRIEND_ERRORS, code) && FRIEND_ERRORS[code])
+function makeHttpError(status, body, fallback, errorMessages = null) {
+    const code = body?.code
+        || body?.error?.code
+        || body?.data?.code
+        || (typeof body?.error === 'string' ? body.error : null);
+    const message = (code && errorMessages && Object.hasOwn(errorMessages, code) && errorMessages[code])
+        || (code && Object.hasOwn(FRIEND_ERRORS, code) && FRIEND_ERRORS[code])
         || (status === 401 ? '게스트 이용 시간이 끝났어요. 다시 연결해 주세요.'
             : status === 403 ? '이 요청을 처리할 권한이 없어요.'
             : status === 404 ? '요청한 방이나 초대를 찾을 수 없어요.'
             : status === 409 ? '지금은 방이 가득 찼어요.'
             : fallback);
-    return Object.assign(new Error(message), { status, code });
+    return Object.assign(new Error(message), { status, code, data: body?.data ?? null });
 }
 
 // 회원 토큰과 로그인 리다이렉트를 사용하지 않는다.
 async function request(path, signal, options = {}) {
+    const { errorMessages, ...fetchOptions } = options;
     const timeout = AbortSignal.timeout(10000);
     const response = await fetch(SERVER + path, {
-        ...options,
-        credentials: options.credentials ?? 'include',
+        ...fetchOptions,
+        credentials: fetchOptions.credentials ?? 'include',
         cache: 'no-store',
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout
     });
     if (response.status === 401) throw Object.assign(new Error('게스트 이용 시간이 끝났어요. 다시 연결해 주세요.'), { status: 401 });
     if (!response.ok) {
         const body = await parseErrorBody(response);
-        throw makeHttpError(response.status, body, '서버에 연결할 수 없어요.');
+        throw makeHttpError(response.status, body, '서버에 연결할 수 없어요.', errorMessages);
     }
     const result = await response.json();
     if (result?.isSuccess !== true || !result.data) {
-        throw makeHttpError(response.status, result, '정보를 불러오지 못했어요.');
+        throw makeHttpError(response.status, result, '정보를 불러오지 못했어요.', errorMessages);
     }
     return result.data;
 }
@@ -150,5 +164,22 @@ export async function copyFriendInvite(signal, roomId) {
         headers: { 'X-ON-Guest': '1' }
     });
     if (!data.inviteToken) throw new Error('초대 링크를 확인할 수 없어요.');
+    return data;
+}
+
+export async function extendFriendMeeting(signal, roomId, { meetingId, expectedEndsAt } = {}) {
+    if (!roomId || !meetingId || !expectedEndsAt) {
+        throw Object.assign(new Error('연장할 모임 정보를 확인할 수 없어요.'), { code: 'INVALID_REQUEST' });
+    }
+    const data = await request('/guest/rooms/' + encodeURIComponent(roomId) + '/meeting/extend', signal, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'X-ON-Guest': '1'
+        },
+        body: JSON.stringify({ meetingId, expectedEndsAt }),
+        errorMessages: EXTEND_MEETING_ERRORS
+    });
+    if (!data.meetingEndsAt) throw new Error('연장된 모임 시각을 확인할 수 없어요.');
     return data;
 }
