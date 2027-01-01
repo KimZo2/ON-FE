@@ -4,6 +4,7 @@ import { RoomPositions } from './RoomPositions.js';
 import { RoomStudy } from './RoomStudy.js';
 import { clearStudyTimer, seated, studyTimerKey } from '../school/study.js';
 import { PUBLIC_LAYOUT_ID } from '../school/plan.js';
+import { reconcileMeetingState } from './friendMeeting.js';
 
 export const DEFAULT_SWITCH_TIMEOUT_MS = 12000;
 
@@ -50,7 +51,7 @@ export function isFriendRoomMeta(room) {
         || (typeof room.layoutId === 'string' && room.layoutId.startsWith('club-solo-v1-'));
 }
 
-export function normalizeRoomMeta(base = {}, joinData = {}) {
+export function normalizeRoomMeta(base = {}, joinData = {}, monoNow = performance.now()) {
     const roomId = joinData?.roomId || base?.roomId || '';
     const roomName = joinData?.name || base?.name || base?.roomName || '친구 방';
     const maxParticipants = Number.isInteger(joinData?.maxParticipants)
@@ -58,7 +59,26 @@ export function normalizeRoomMeta(base = {}, joinData = {}) {
         : (Number.isInteger(base?.maxParticipants) ? base.maxParticipants : (base?.roomMaximumPersonCnt ?? 40));
     const layoutId = joinData?.layoutId || base?.layoutId || PUBLIC_LAYOUT_ID;
     const roomKind = joinData?.roomKind || base?.roomKind || (layoutId.startsWith('club-solo-v1-') ? 'FRIEND' : 'PUBLIC');
-    const meetingEndsAt = joinData?.meetingEndsAt ?? base?.meetingEndsAt ?? null;
+    const hasJoinMeeting = Boolean(joinData && (
+        Object.hasOwn(joinData, 'meetingState')
+        || Object.hasOwn(joinData, 'meetingEndsAt')
+        || Object.hasOwn(joinData, 'meetingId')
+        || Object.hasOwn(joinData, 'retainUntil')
+    ));
+    const meetingId = hasJoinMeeting ? (joinData.meetingId ?? null) : (base?.meetingId ?? null);
+    const meetingEndsAt = hasJoinMeeting ? (joinData.meetingEndsAt ?? null) : (base?.meetingEndsAt ?? null);
+    const retainUntil = hasJoinMeeting ? (joinData.retainUntil ?? null) : (base?.retainUntil ?? null);
+    const meetingState = hasJoinMeeting
+        ? (joinData.meetingState ?? (meetingEndsAt ? 'ACTIVE' : (retainUntil ? 'RETAINED' : null)))
+        : (base?.meetingState ?? (roomKind === 'FRIEND' && meetingEndsAt ? 'ACTIVE' : null));
+    const durationHours = joinData?.durationHours ?? base?.durationHours ?? null;
+    const hasJoinServerNow = Boolean(joinData?.serverNow);
+    const serverNow = hasJoinServerNow ? joinData.serverNow : (base?.serverNow ?? null);
+    const serverClockReceivedAt = hasJoinServerNow
+        ? monoNow
+        : (base?.serverNow && Number.isFinite(base?.serverClockReceivedAt)
+            ? base.serverClockReceivedAt
+            : (serverNow ? monoNow : null));
     const currentCount = Number.isInteger(base?.roomCurrentPersonCnt)
         ? base.roomCurrentPersonCnt
         : (Number.isInteger(joinData?.count) ? joinData.count : 1);
@@ -72,7 +92,13 @@ export function normalizeRoomMeta(base = {}, joinData = {}) {
         maxParticipants,
         roomMaximumPersonCnt: maxParticipants,
         roomCurrentPersonCnt: currentCount,
-        meetingEndsAt
+        durationHours,
+        meetingId,
+        meetingState,
+        meetingEndsAt,
+        retainUntil,
+        serverNow,
+        serverClockReceivedAt
     };
 }
 
@@ -92,12 +118,13 @@ export async function connectRoomSession({
     onClose,
     onCount,
     onExpired,
+    onMeetingEvent,
     createConnection = () => new StompConnectionManager({ guest: true }),
     createStudy = (conn, uid) => new RoomStudy(conn, uid),
     createPositions = (conn, uid, fail, opts) => new RoomPositions(conn, uid, fail, opts)
 }) {
     signal?.throwIfAborted();
-    const listeners = { onClose, onCount, onExpired };
+    const listeners = { onClose, onCount, onExpired, onMeetingEvent };
     const connection = createConnection();
     let settled = false;
     const abortHandler = () => {
@@ -114,7 +141,7 @@ export async function connectRoomSession({
         const joinData = await connection.joinRoom(roomId, userId, joinPayload);
         signal?.throwIfAborted();
 
-        const room = normalizeRoomMeta(baseRoom || { roomId }, joinData);
+        let room = normalizeRoomMeta(baseRoom || { roomId }, joinData);
         const study = createStudy(connection, userId);
         const positions = createPositions(connection, userId, error => {
             if (settled) listeners.onClose?.(error, connection);
@@ -138,9 +165,19 @@ export async function connectRoomSession({
             listeners.onCount?.(size, connection);
         };
 
-        connection.subscribe(API.METAVERSE.TOPIC_EXPIRATION(room.roomId), () => {
-            if (settled) listeners.onExpired?.(new Error('자습실 이용 시간이 끝났어요.'), connection);
-        });
+        if (isFriendRoomMeta(room)) {
+            connection.subscribe(API.METAVERSE.TOPIC_MEETING(room.roomId), data => {
+                if (!settled) {
+                    room = reconcileMeetingState(room, data);
+                    return;
+                }
+                listeners.onMeetingEvent?.(data, connection);
+            });
+        } else {
+            connection.subscribe(API.METAVERSE.TOPIC_EXPIRATION(room.roomId), () => {
+                if (settled) listeners.onExpired?.(new Error('자습실 이용 시간이 끝났어요.'), connection);
+            });
+        }
         study.subscribe(() => {
             if (seated(study.snapshot().me?.state)) positions.clearMoveRetry();
         });
@@ -166,6 +203,7 @@ export async function connectRoomSession({
                 listeners.onClose = nextListeners.onClose;
                 listeners.onCount = nextListeners.onCount;
                 listeners.onExpired = nextListeners.onExpired;
+                listeners.onMeetingEvent = nextListeners.onMeetingEvent;
             }
         };
     } catch (error) {
@@ -206,7 +244,7 @@ export async function switchRoomSession({ current, timeoutMs = DEFAULT_SWITCH_TI
 }
 
 // 방 전환 중 구연결 이벤트 경합과 외부 취소·이탈 시 펜딩 소켓 정리를 일관되게 조율한다.
-export function createRoomSessionController({ signal, onCommit, onError, onCount } = {}) {
+export function createRoomSessionController({ signal, onCommit, onError, onCount, onMeetingEvent } = {}) {
     let activeSession = null;
     let switching = null;
 
@@ -243,6 +281,11 @@ export function createRoomSessionController({ signal, onCommit, onError, onCount
     const handleCount = (connection, size) => {
         if (signal?.aborted || (connection && activeSession?.connection !== connection)) return;
         onCount?.(size);
+    };
+
+    const handleMeetingEvent = (connection, event) => {
+        if (signal?.aborted || (connection && activeSession?.connection !== connection)) return;
+        onMeetingEvent?.(event, connection);
     };
 
     const switchRoom = async ({
@@ -290,6 +333,7 @@ export function createRoomSessionController({ signal, onCommit, onError, onCount
                 onClose: (err, conn) => handleConnectionError(conn, err),
                 onExpired: (err, conn) => handleConnectionError(conn, err),
                 onCount: (size, conn) => handleCount(conn, size),
+                onMeetingEvent: (event, conn) => handleMeetingEvent(conn, event),
                 ...connectOpts
             });
             if (combinedSignal.aborted || activeSession !== current) {
@@ -301,6 +345,13 @@ export function createRoomSessionController({ signal, onCommit, onError, onCount
                 current.connection.detach();
             }
             const committed = { ...next, guest };
+            if (committed.room?.meetingState === 'RETAINED') {
+                committed.connection?.detach?.();
+                activeSession = null;
+                if (switching === entry) switching = null;
+                onCommit?.(committed);
+                return committed.room;
+            }
             activeSession = committed;
             if (switching === entry) switching = null;
             onCommit?.(committed);
@@ -323,6 +374,7 @@ export function createRoomSessionController({ signal, onCommit, onError, onCount
         setSession: session => { activeSession = session; },
         handleConnectionError,
         handleCount,
+        handleMeetingEvent,
         abortSwitch,
         detach,
         disconnect,

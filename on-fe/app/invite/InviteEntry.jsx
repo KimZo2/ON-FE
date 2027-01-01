@@ -7,6 +7,12 @@ import { previewFriendInvite } from '@/apis/client/guestService';
 import { guestForDocument } from '@/services/connection/guestVisit';
 import { connectRoomSession, navigateFromInvite, parseInviteInput } from '@/services/connection/friendRoom';
 import { getLastRoomId, setActiveRoomTransfer } from '@/services/connection/friendRoomMemory';
+import {
+    evaluateMeetingClock,
+    formatMeetingTimeKo,
+    formatRemainingDuration,
+    formatRetainDateKo
+} from '@/services/connection/friendMeeting';
 import s from './invite.module.css';
 
 export default function InviteEntry() {
@@ -17,13 +23,14 @@ export default function InviteEntry() {
     const [joining, setJoining] = useState(false);
     const [error, setError] = useState('');
     const [lastRoomId, setLastRoomId] = useState('');
+    const [now, setNow] = useState(() => performance.now());
     const abortRef = useRef(null);
 
     const loadPreview = useCallback(async inviteToken => {
         abortRef.current?.abort();
         if (!inviteToken) {
             setPreview(null);
-            setError('유효하지 않거나 만료된 초대 링크예요.');
+            setError('방이나 초대 링크를 찾을 수 없거나 만료되었어요.');
             setLoading(false);
             return;
         }
@@ -33,11 +40,15 @@ export default function InviteEntry() {
         setError('');
         try {
             const data = await previewFriendInvite(controller.signal, inviteToken);
-            if (!controller.signal.aborted) setPreview(data);
+            if (!controller.signal.aborted) {
+                const receivedAt = performance.now();
+                setNow(receivedAt);
+                setPreview({ ...data, serverClockReceivedAt: data.serverNow ? receivedAt : null });
+            }
         } catch (err) {
             if (!controller.signal.aborted) {
                 setPreview(null);
-                setError(err.message || '초대 정보를 불러올 수 없어요.');
+                setError(err.message || '방이나 초대 링크를 찾을 수 없거나 만료되었어요.');
             }
         } finally {
             if (!controller.signal.aborted) setLoading(false);
@@ -59,8 +70,23 @@ export default function InviteEntry() {
         };
     }, [loadPreview]);
 
+    useEffect(() => {
+        if (!preview) return;
+        const tick = () => setNow(performance.now());
+        const timer = setInterval(tick, 1000);
+        document.addEventListener('visibilitychange', tick);
+        return () => {
+            clearInterval(timer);
+            document.removeEventListener('visibilitychange', tick);
+        };
+    }, [preview]);
+
+    const clock = preview ? evaluateMeetingClock(preview, now) : null;
+    const isRetentionExpired = Boolean(clock?.isRetentionExpired);
+    const isRetained = Boolean(preview && !isRetentionExpired && (preview.meetingState === 'RETAINED' || clock?.isEnded));
+
     const handleJoin = async () => {
-        if (joining || !preview || !token) return;
+        if (joining || !preview || !token || isRetentionExpired) return;
         abortRef.current?.abort();
         const controller = new AbortController();
         abortRef.current = controller;
@@ -93,24 +119,29 @@ export default function InviteEntry() {
         }
     };
 
-    const isFull = preview && (
+    const isFull = preview && !isRetained && (
         preview.status === 'FULL'
         || preview.full === true
         || (Number.isInteger(preview.currentParticipants)
             && Number.isInteger(preview.maxParticipants)
             && preview.currentParticipants >= preview.maxParticipants)
     );
+    const durationHours = preview?.durationHours || 4;
+    const plannedEnd = formatMeetingTimeKo(preview?.meetingEndsAt);
+    const retainText = formatRetainDateKo(preview?.retainUntil);
 
     return (
         <main className={s.screen} lang="ko">
             <section className={s.panel} aria-label="친구 방 초대 확인">
-                <p className={s.badge}>ON 친구 방 초대 · 4-1 내부 검증</p>
+                <p className={s.badge}>
+                    {isRetained ? 'ON 친구 방 · 모임 종료 (보관 중)' : 'ON 친구 방 초대'}
+                </p>
                 {loading ? (
                     <>
                         <h1>초대 확인 중…</h1>
                         <p role="status">방 정보를 확인하고 있어요.</p>
                     </>
-                ) : preview ? (
+                ) : preview && !isRetentionExpired ? (
                     <>
                         <h1>{preview.name}</h1>
                         <p className={s.meta}>
@@ -119,8 +150,26 @@ export default function InviteEntry() {
                                 ? ` · 현재 ${preview.currentParticipants} / ${preview.maxParticipants}명`
                                 : ''}
                         </p>
+                        {isRetained ? (
+                            <div className={s.statusBox} role="status">
+                                <strong>모임이 종료되어 보관 중이에요</strong>
+                                {retainText && <p>보관 기한: {retainText}까지</p>}
+                                <p>
+                                    미리보기만으로는 모임이 다시 시작되지 않아요. 들어가기를 누르면 처음 설정한{' '}
+                                    <strong>{durationHours}시간</strong>으로 새 모임이 시작돼요.
+                                </p>
+                            </div>
+                        ) : (
+                            clock?.remainingMs !== null && (
+                                <div className={s.statusBox} role="status">
+                                    <strong>남은 모임 시간 {formatRemainingDuration(clock.remainingMs)}</strong>
+                                    {plannedEnd && <p>예정 종료 {plannedEnd}</p>}
+                                </div>
+                            )
+                        )}
                         <p className={s.note}>
-                            방장이 없어도 유효한 초대로 들어갈 수 있어요. 시간 연장·자동 종료·30일 보관·방장 복구는 아직 적용되지 않았어요.
+                            방장이 없어도 유효한 초대로 들어갈 수 있어요. 모임 종료 후 30일 보관 기한이 지나면 방과 기존 자료가 삭제돼요.
+                            방장 권한 복구·관리(4-3)와 추가 자료 기능은 아직 제공되지 않아요.
                         </p>
                         {isFull && (
                             <p className={s.alert} role="alert">지금은 방이 가득 찼어요.</p>
@@ -130,10 +179,14 @@ export default function InviteEntry() {
                         )}
                         <div className={s.actions}>
                             <button type="button" className={s.primary} disabled={joining} onClick={handleJoin}>
-                                {joining ? '방에 들어가는 중…' : (isFull ? '만석 · 입장 확인' : '들어가기')}
+                                {joining
+                                    ? '방에 들어가는 중…'
+                                    : (isRetained
+                                        ? `${durationHours}시간 새 모임으로 들어가기`
+                                        : (isFull ? '만석 · 입장 확인' : '들어가기'))}
                             </button>
                             <button type="button" disabled={joining} onClick={() => void loadPreview(token)}>
-                                자리 다시 확인
+                                상태 다시 확인
                             </button>
                             {lastRoomId && lastRoomId !== preview.roomId && (
                                 <Link href={'/plaza/' + encodeURIComponent(lastRoomId)}>
@@ -146,9 +199,13 @@ export default function InviteEntry() {
                 ) : (
                     <>
                         <h1>초대를 확인할 수 없어요</h1>
-                        <p className={s.alert} role="alert">{error || '유효하지 않거나 만료된 초대 링크예요.'}</p>
+                        <p className={s.alert} role="alert">
+                            {isRetentionExpired
+                                ? '방이나 초대 링크를 찾을 수 없거나 만료되었어요.'
+                                : (error || '방이나 초대 링크를 찾을 수 없거나 만료되었어요.')}
+                        </p>
                         <div className={s.actions}>
-                            {token && (
+                            {token && !isRetentionExpired && (
                                 <button type="button" onClick={() => void loadPreview(token)}>다시 시도</button>
                             )}
                             {lastRoomId && (

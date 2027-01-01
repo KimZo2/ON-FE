@@ -36,6 +36,7 @@ const METAVERSE = {
     TOPIC_CHAT : (roomId) => `/topic/room/${roomId}/chat`,
     TOPIC_NOTIFICATION : (roomId) => `/topic/room/${roomId}/notification`,
     TOPIC_EXPIRATION : (roomId) => `/topic/room/${roomId}/expiration`,
+    TOPIC_MEETING : (roomId) => `/topic/room/${roomId}/meeting`,
 
 }
 

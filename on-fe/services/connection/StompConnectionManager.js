@@ -7,8 +7,8 @@ const STOMP_URL = process.env.NEXT_PUBLIC_BE_STOMP_SERVER_URL || 'http://localho
 const { METAVERSE } = API;
 const JOIN_ERRORS = {
     FULL: '자습실이 가득 찼어요. 잠시 후 다시 시도해 주세요.',
-    INVALID_INVITE: '유효하지 않거나 만료된 초대 링크예요.',
-    CLOSED_OR_NOT_FOUND: '방이 종료되었거나 존재하지 않아요.',
+    INVALID_INVITE: '방이나 초대 링크를 찾을 수 없거나 만료되었어요.',
+    CLOSED_OR_NOT_FOUND: '방을 찾을 수 없거나 만료되었어요.',
     TIMEOUT: '입장 응답이 늦어지고 있어요. 잠시 후 다시 시도해 주세요.',
     CANCELLED: '방 입장이 취소되었어요.',
     ERROR: '입장할 수 없어요. 다시 시도해 주세요.'
