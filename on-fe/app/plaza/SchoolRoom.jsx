@@ -4,7 +4,12 @@ import { loadArt } from '@/services/school/art';
 import { mountSchool } from '@/services/school/walk';
 import { getRoomPlan } from '@/services/school/plan';
 import { clearStudyTimer, studyTimerKey } from '@/services/school/study';
-import { copyFriendInvite, extendFriendMeeting, previewFriendInvite } from '@/apis/client/guestService';
+import {
+    copyFriendInvite,
+    extendFriendMeeting,
+    previewFriendInvite,
+    reissueOwnerRecoveryCode
+} from '@/apis/client/guestService';
 import {
     buildInviteUrl,
     isFriendRoomEnabled,
@@ -17,8 +22,14 @@ import {
     formatRemainingDuration,
     formatRetainDateKo
 } from '@/services/connection/friendMeeting';
+import {
+    isOwnerRevokedError,
+    RECOVERY_ERROR_MESSAGES,
+    resolveRecoveryError
+} from '@/services/connection/ownerRecovery';
 import s from './school.module.css';
 import StudyPanel from './StudyPanel';
+import RecoveryCodeCard from './RecoveryCodeCard';
 
 function Icon({ type }) {
     const paths = {
@@ -28,6 +39,7 @@ function Icon({ type }) {
         right: 'M4 12h16m-7-7 7 7-7 7',
         map: 'M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16M15 5v16',
         link: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
+        shield: 'M12 3l7 3v6c0 5-3.5 8-7 9-3.5-1-7-4-7-9V6l7-3z',
         swap: 'M7 16V4m0 0-3 3m3-3 3 3m7 1v12m0 0-3-3m3 3 3-3',
         people: 'M2 20v-2a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v2M16 4a3 3 0 0 1 0 6m2 3a5 5 0 0 1 4 5v2'
     };
@@ -171,7 +183,7 @@ function MeetingPanel({ room, study, updateMeeting, meetingNotice }) {
     );
 }
 
-function InviteDialog({ dialogRef, room, onClose }) {
+function InviteDialog({ dialogRef, room, ownerRevoked, onOwnerRevoked, onClose }) {
     const [busy, setBusy] = useState(false);
     const [inviteUrl, setInviteUrl] = useState('');
     const [status, setStatus] = useState('');
@@ -200,7 +212,12 @@ function InviteDialog({ dialogRef, room, onClose }) {
             }
         } catch (err) {
             if (!controller.signal.aborted) {
-                setError(err.status === 403 ? '방장만 초대 링크를 다시 복사할 수 있어요.' : (err.message || '초대 링크를 불러오지 못했어요.'));
+                if (isOwnerRevokedError(err)) {
+                    onOwnerRevoked?.();
+                    setError(RECOVERY_ERROR_MESSAGES.OWNER_REVOKED);
+                } else {
+                    setError(err.message || '초대 링크를 불러오지 못했어요.');
+                }
             }
         } finally {
             setBusy(false);
@@ -228,9 +245,14 @@ function InviteDialog({ dialogRef, room, onClose }) {
                 </p>
                 <p className={s.modalNote}>
                     종료 30분 전부터 2시간씩 연장할 수 있고, 종료 후 30일간 보관돼요(기한 만료 시 방과 기존 자료 삭제).
-                    초대 링크에는 복구 코드가 포함되지 않으며, 방장 권한 복구·관리(4-3)는 아직 제공되지 않아요.
+                    초대 링크에는 복구 코드가 포함되지 않으며, 초대 링크 교체·공동 관리자·내보내기는 후속 예정이에요.
                 </p>
-                <button type="button" className={s.modalPrimary} disabled={busy} onClick={handleCopy}>
+                {ownerRevoked && (
+                    <p className={s.modalError} role="alert">
+                        현재 세션은 방장 권한이 없거나 회수되었어요. 일반 참여와 공부 기록은 유지돼요.
+                    </p>
+                )}
+                <button type="button" className={s.modalPrimary} disabled={busy || ownerRevoked} onClick={handleCopy}>
                     {busy ? '링크 확인 중…' : '초대 링크 복사'}
                 </button>
                 {status && <p className={s.modalStatus} role="status">{status}</p>}
@@ -241,6 +263,132 @@ function InviteDialog({ dialogRef, room, onClose }) {
                         <input readOnly value={inviteUrl} onFocus={event => event.target.select()} />
                     </label>
                 )}
+            </div>
+        </dialog>
+    );
+}
+
+function OwnerManageDialog({ dialogRef, room, ownerRevoked, onOwnerRevoked, onClose }) {
+    const [confirming, setConfirming] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const [recoveryCode, setRecoveryCode] = useState('');
+    const [error, setError] = useState('');
+    const abortRef = useRef(null);
+    const busyRef = useRef(false);
+
+    useEffect(() => () => abortRef.current?.abort(), []);
+
+    const reset = () => {
+        abortRef.current?.abort();
+        busyRef.current = false;
+        setConfirming(false);
+        setBusy(false);
+        setRecoveryCode('');
+        setError('');
+    };
+
+    const handleReissue = async () => {
+        if (busyRef.current || ownerRevoked) return;
+        abortRef.current?.abort();
+        const controller = new AbortController();
+        abortRef.current = controller;
+        busyRef.current = true;
+        setBusy(true);
+        setError('');
+        setRecoveryCode('');
+        try {
+            const data = await reissueOwnerRecoveryCode(controller.signal, room.roomId);
+            if (controller.signal.aborted) return;
+            setConfirming(false);
+            setRecoveryCode(data.recoveryCode);
+        } catch (err) {
+            if (controller.signal.aborted) return;
+            const resolved = resolveRecoveryError(err, 'reissue');
+            setError(resolved.message);
+            if (resolved.ownerRevoked) {
+                setConfirming(false);
+                onOwnerRevoked?.();
+            }
+        } finally {
+            busyRef.current = false;
+            if (!controller.signal.aborted) setBusy(false);
+        }
+    };
+
+    return (
+        <dialog ref={dialogRef} className={s.modal} aria-labelledby="owner-manage-dialog-title" onClose={() => {
+            reset();
+            onClose();
+        }}>
+            <div className={s.modalCard}>
+                <div className={s.modalHead}>
+                    <h2 id="owner-manage-dialog-title">방장 관리 · 복구 코드</h2>
+                    <button type="button" onClick={() => dialogRef.current?.close()}>닫기</button>
+                </div>
+                <p className={s.modalMeta}>
+                    <strong>{room.roomName}</strong>
+                </p>
+                {ownerRevoked ? (
+                    <>
+                        <p className={s.modalError} role="alert">
+                            {RECOVERY_ERROR_MESSAGES.OWNER_REVOKED}
+                        </p>
+                        <p className={s.modalNote}>
+                            방장 권한과 복구 코드를 모두 잃은 경우 방장 자동 승계는 없으며, 유효한 초대 링크로 일반 참여만 가능해요.
+                        </p>
+                    </>
+                ) : recoveryCode ? (
+                    <RecoveryCodeCard
+                        code={recoveryCode}
+                        title="새 방장 복구 코드 (1회 표시)"
+                        warning="이전 복구 코드는 즉시 무효화되었어요. 새 코드는 지금 한 번만 표시되니 안전하게 보관해 주세요."
+                    />
+                ) : (
+                    <>
+                        <p className={s.modalNote}>
+                            현재 유효한 방장은 기존 코드 없이 새 복구 코드를 발급할 수 있어요(복구 코드가 없는 기존 친구 방의 최초 발급 포함).
+                            새 코드를 발급하면 이전 코드는 즉시 무효화돼요.
+                        </p>
+                        <p className={s.modalNote}>
+                            공동 관리자·내보내기·초대 링크 교체는 후속 예정이에요.
+                        </p>
+                        {confirming ? (
+                            <div className={s.modalPreview}>
+                                <p className={s.modalWarn}>
+                                    새 복구 코드를 발급하면 이전에 보관하던 코드는 더 이상 사용할 수 없어요. 계속할까요?
+                                </p>
+                                <button
+                                    type="button"
+                                    className={s.modalPrimary}
+                                    disabled={busy}
+                                    onClick={() => void handleReissue()}
+                                >
+                                    {busy ? '새 복구 코드 발급 중…' : '새 복구 코드 발급 실행'}
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => setConfirming(false)}
+                                >
+                                    취소
+                                </button>
+                            </div>
+                        ) : (
+                            <button
+                                type="button"
+                                className={s.modalPrimary}
+                                disabled={busy}
+                                onClick={() => {
+                                    setError('');
+                                    setConfirming(true);
+                                }}
+                            >
+                                새 복구 코드 발급 / 재발급
+                            </button>
+                        )}
+                    </>
+                )}
+                {error && !ownerRevoked && <p className={s.modalError} role="alert">{error}</p>}
             </div>
         </dialog>
     );
@@ -384,11 +532,18 @@ export default function SchoolRoom({ positions, study, room, leave, switchRoom, 
     const controls = useRef(null);
     const inviteDialog = useRef(null);
     const inviteTrigger = useRef(null);
+    const ownerDialog = useRef(null);
+    const ownerTrigger = useRef(null);
     const switchDialog = useRef(null);
     const switchTrigger = useRef(null);
     const [view, setView] = useState(null);
     const [failed, setFailed] = useState(false);
     const [attempt, setAttempt] = useState(0);
+    const [ownerRevoked, setOwnerRevoked] = useState(room.isOwner === false);
+
+    useEffect(() => {
+        setOwnerRevoked(room.isOwner === false);
+    }, [room.roomId, room.isOwner]);
 
     const isFriend = isFriendRoomMeta(room);
     const friendEnabled = isFriendRoomEnabled();
@@ -437,10 +592,16 @@ export default function SchoolRoom({ positions, study, room, leave, switchRoom, 
                 </section>
                 <div className={s.headerActions}>
                     {isFriend && (
-                        <button ref={inviteTrigger} type="button" aria-haspopup="dialog"
-                            onClick={() => inviteDialog.current?.showModal()}>
-                            <Icon type="link" />초대 링크
-                        </button>
+                        <>
+                            <button ref={inviteTrigger} type="button" aria-haspopup="dialog"
+                                onClick={() => inviteDialog.current?.showModal()}>
+                                <Icon type="link" />초대 링크
+                            </button>
+                            <button ref={ownerTrigger} type="button" aria-haspopup="dialog"
+                                onClick={() => ownerDialog.current?.showModal()}>
+                                <Icon type="shield" />{ownerRevoked ? '방장 안내' : '방장 관리'}
+                            </button>
+                        </>
                     )}
                     {friendEnabled && switchRoom && (
                         <button ref={switchTrigger} type="button" aria-haspopup="dialog"
@@ -506,8 +667,22 @@ export default function SchoolRoom({ positions, study, room, leave, switchRoom, 
                 </>
             )}
             {isFriend && (
-                <InviteDialog dialogRef={inviteDialog} room={room}
-                    onClose={() => inviteTrigger.current?.focus({ preventScroll: true })} />
+                <>
+                    <InviteDialog
+                        dialogRef={inviteDialog}
+                        room={room}
+                        ownerRevoked={ownerRevoked}
+                        onOwnerRevoked={() => setOwnerRevoked(true)}
+                        onClose={() => inviteTrigger.current?.focus({ preventScroll: true })}
+                    />
+                    <OwnerManageDialog
+                        dialogRef={ownerDialog}
+                        room={room}
+                        ownerRevoked={ownerRevoked}
+                        onOwnerRevoked={() => setOwnerRevoked(true)}
+                        onClose={() => ownerTrigger.current?.focus({ preventScroll: true })}
+                    />
+                </>
             )}
             {friendEnabled && switchRoom && (
                 <SwitchDialog dialogRef={switchDialog} currentRoomId={room.roomId} switchRoom={switchRoom}

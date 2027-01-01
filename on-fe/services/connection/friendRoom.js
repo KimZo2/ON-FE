@@ -82,7 +82,10 @@ export function normalizeRoomMeta(base = {}, joinData = {}, monoNow = performanc
     const currentCount = Number.isInteger(base?.roomCurrentPersonCnt)
         ? base.roomCurrentPersonCnt
         : (Number.isInteger(joinData?.count) ? joinData.count : 1);
-    return {
+    const isOwner = typeof joinData?.isOwner === 'boolean'
+        ? joinData.isOwner
+        : (typeof base?.isOwner === 'boolean' ? base.isOwner : null);
+    const normalized = {
         ...base,
         roomId,
         roomName,
@@ -98,8 +101,12 @@ export function normalizeRoomMeta(base = {}, joinData = {}, monoNow = performanc
         meetingEndsAt,
         retainUntil,
         serverNow,
-        serverClockReceivedAt
+        serverClockReceivedAt,
+        isOwner
     };
+    delete normalized.recoveryCode;
+    delete normalized.recovery_code;
+    return normalized;
 }
 
 // 초대 토큰 해시(#t=...)를 현재 /invite 히스토리에서 먼저 제거해 App Router 전환과 경로 경합을 피한다.

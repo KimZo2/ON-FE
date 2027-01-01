@@ -81,7 +81,8 @@ function MeetingEndedScreen({
                                 30일 보관 기한이 지나면 방과 기존 방 자료가 삭제되어 입장할 수 없어요.
                             </p>
                             <p className={s.mutedNote}>
-                                방장 권한 복구·관리(4-3)와 추가 자료 기능은 아직 제공되지 않아요.
+                                방장 권한을 잃었다면 광장의 방장 복구에서 방별 복구 코드로 권한을 복구할 수 있어요.
+                                권한과 복구 코드를 모두 잃은 경우 방장 자동 승계는 없으며, 유효한 초대 링크로 일반 참여만 가능해요.
                             </p>
                         </div>
                         {error && <p className={s.formError} role="alert">{error}</p>}

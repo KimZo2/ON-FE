@@ -351,7 +351,7 @@
     pointer-events: auto;
 }
 
-.header .choose, .header .friendCreate {
+.header .choose, .header .friendCreate, .header .ownerManage {
     display: flex;
     align-items: center;
     pointer-events: auto;
@@ -368,6 +368,12 @@
     color: var(--cream);
 }
 .header .friendCreate:hover { background: #265a49; }
+
+.header .ownerManage {
+    background: var(--cream);
+    color: var(--green);
+}
+.header .ownerManage:hover { background: #fff6c8; }
 
 .createForm { display: grid; gap: 14px; }
 .field { display: grid; gap: 6px; font-size: 14px; font-weight: bold; }
@@ -436,11 +442,170 @@
 .list small { color: #974b29; font-weight: bold; }
 .list .primary { margin-top: 18px; font-size: 17px; }
 @container (max-aspect-ratio: 6/5) {
-    .headerGroup { gap: 6px; }
-    .header .choose, .header .friendCreate { font-size: 14px; padding: 12px; gap: 5px; }
+    .headerGroup { gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+    .header .choose, .header .friendCreate, .header .ownerManage { font-size: 14px; padding: 11px 12px; gap: 5px; }
 }
 @container (max-width: 390px) {
-    .header .choose .icon, .header .friendCreate .icon { display: none; }
+    .header .choose .icon, .header .friendCreate .icon, .header .ownerManage .icon { display: none; }
+    .header .choose, .header .friendCreate, .header .ownerManage, .header a { font-size: 13px; padding: 10px 10px; }
     .list { padding: 16px; }
     .list button:not(.primary) { font-size: 14px; gap: 5px; }
+}
+
+.tabBar {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-bottom: 14px;
+}
+
+.tabBtn, .tabActive {
+    justify-content: center;
+    min-height: 44px;
+    padding: 10px 8px !important;
+    margin-bottom: 0 !important;
+    border-radius: 10px;
+    font-size: 14px;
+    font-weight: bold;
+}
+
+.tabBtn {
+    background: #e6f0e7 !important;
+    color: var(--green);
+}
+
+.tabActive {
+    background: var(--green) !important;
+    color: var(--cream) !important;
+}
+
+.tabPanel {
+    display: grid;
+    gap: 12px;
+}
+
+.infoBox {
+    display: grid;
+    gap: 6px;
+    padding: 12px;
+    border-radius: 10px;
+    background: #eef5ec;
+    font-size: 13px;
+    color: var(--green);
+    line-height: 1.45;
+    word-break: keep-all;
+}
+
+.infoBox p {
+    margin: 0 !important;
+    font-size: 13px !important;
+    color: #355849 !important;
+}
+
+.inviteCard {
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+    border-radius: 10px;
+    background: #eef5ec;
+    border: 1px solid #c3d5c5;
+}
+
+.inviteCard strong {
+    font-size: 14px;
+}
+
+.stackActions {
+    display: grid;
+    gap: 8px;
+}
+
+.secondaryAction {
+    justify-content: center;
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 14px !important;
+    margin-bottom: 0 !important;
+    border-radius: 10px;
+    background: #e6f0e7 !important;
+    color: var(--green);
+    font-weight: bold;
+}
+
+.secondaryAction:hover {
+    background: #d3e7d7 !important;
+}
+
+.mineHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.mineList {
+    display: grid;
+    gap: 10px;
+}
+
+.mineCard {
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+    border-radius: 12px;
+    background: #eef5ec;
+    border: 1px solid #cbd9cd;
+}
+
+.mineMeta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.statusBadge {
+    font-size: 12px;
+    font-weight: bold;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: #d7e7d9;
+    color: var(--green);
+    white-space: nowrap;
+}
+
+.mineActions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.inlineBtn, .inlinePrimary {
+    width: auto !important;
+    min-height: 40px;
+    padding: 8px 12px !important;
+    margin-bottom: 0 !important;
+    border-radius: 9px;
+    font-size: 13px !important;
+    font-weight: bold;
+    justify-content: center;
+}
+
+.inlineBtn {
+    background: #ffffff !important;
+    border: 1px solid #aac0ae;
+    color: var(--green);
+}
+
+.inlinePrimary {
+    background: var(--yellow) !important;
+    color: var(--green);
+}
+
+.confirmBox {
+    display: grid;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 9px;
+    background: #fff8dc;
 }

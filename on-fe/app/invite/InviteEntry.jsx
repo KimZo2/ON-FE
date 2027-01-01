@@ -169,7 +169,7 @@ export default function InviteEntry() {
                         )}
                         <p className={s.note}>
                             방장이 없어도 유효한 초대로 들어갈 수 있어요. 모임 종료 후 30일 보관 기한이 지나면 방과 기존 자료가 삭제돼요.
-                            방장 권한 복구·관리(4-3)와 추가 자료 기능은 아직 제공되지 않아요.
+                            이 초대 링크에는 방장 복구 코드가 포함되지 않으며, 방장 권한 복구는 광장의 방장 복구에서 진행할 수 있어요.
                         </p>
                         {isFull && (
                             <p className={s.alert} role="alert">지금은 방이 가득 찼어요.</p>

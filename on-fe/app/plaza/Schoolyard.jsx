@@ -3,9 +3,19 @@ import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { usePlazaWalk } from '@/hooks/room/usePlazaWalk';
-import { createFriendRoom } from '@/apis/client/guestService';
-import { isFriendRoomEnabled } from '@/services/connection/friendRoom';
+import {
+    copyFriendInvite,
+    createFriendRoom,
+    reissueOwnerRecoveryCode
+} from '@/apis/client/guestService';
+import { buildInviteUrl, isFriendRoomEnabled } from '@/services/connection/friendRoom';
 import { setPendingEntry } from '@/services/connection/friendRoomMemory';
+import {
+    buildNonSensitiveFriendRoomMeta,
+    resolveRecoveryError
+} from '@/services/connection/ownerRecovery';
+import RecoveryCodeCard from './RecoveryCodeCard';
+import OwnerRecoveryDialog from './OwnerRecoveryDialog';
 import s from './entry.module.css';
 
 function Logo() {
@@ -23,6 +33,7 @@ function Icon({ name }) {
         book: 'M2 4.5Q7 3 12 6q5-3 10-1.5v15Q17 18 12 21q-5-3-10-1.5zM12 6v15',
         key: 'M14 4h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5M2 12h13m-5-5 5 5-5 5',
         plus: 'M12 5v14M5 12h14',
+        shield: 'M12 3l7 3v6c0 5-3.5 8-7 9-3.5-1-7-4-7-9V6l7-3z',
         people: 'M2.5 20v-2.2a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5V20M16 4a3.3 3.3 0 0 1 0 6.4m2 2.5a4.6 4.6 0 0 1 3.4 4.6V20'
     };
     return (
@@ -57,14 +68,23 @@ function Barcode() {
     return <svg aria-hidden="true" className={s.bars} viewBox="0 0 148 25">{stripes}</svg>;
 }
 
-function CreateFriendRoomForm({ onCreated }) {
+function CreateFriendRoomForm({ onEnterRoom }) {
     const [name, setName] = useState('');
     const [maxParticipants, setMaxParticipants] = useState(4);
     const [durationHours, setDurationHours] = useState(4);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState('');
+    const [created, setCreated] = useState(null); // { room, recoveryCode, inviteToken }
+    const [codeConfirmed, setCodeConfirmed] = useState(false);
+    const [inviteUrl, setInviteUrl] = useState('');
+    const [inviteStatus, setInviteStatus] = useState('');
+    const [inviteError, setInviteError] = useState('');
+    const [copyingInvite, setCopyingInvite] = useState(false);
+    const [reissuing, setReissuing] = useState(false);
     const idempotencyKey = useRef(crypto.randomUUID());
     const abortRef = useRef(null);
+    const submittingRef = useRef(false);
+    const reissuingRef = useRef(false);
 
     useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -74,7 +94,7 @@ function CreateFriendRoomForm({ onCreated }) {
 
     const submit = async event => {
         event.preventDefault();
-        if (submitting) return;
+        if (submittingRef.current) return;
         const trimmed = name.trim();
         if (!trimmed || trimmed.length > 40) {
             setError('방 이름은 1~40자로 입력해 주세요.');
@@ -83,28 +103,165 @@ function CreateFriendRoomForm({ onCreated }) {
         abortRef.current?.abort();
         const controller = new AbortController();
         abortRef.current = controller;
+        submittingRef.current = true;
         setSubmitting(true);
         setError('');
         try {
-            const created = await createFriendRoom(controller.signal, {
+            const response = await createFriendRoom(controller.signal, {
                 name: trimmed,
                 maxParticipants,
                 durationHours
             }, { idempotencyKey: idempotencyKey.current });
-            onCreated(created);
+            if (controller.signal.aborted) return;
+            const roomMeta = buildNonSensitiveFriendRoomMeta(response);
+            const initialInviteUrl = response.inviteToken && typeof window !== 'undefined'
+                ? buildInviteUrl(window.location.origin, response.inviteToken)
+                : '';
+            setCreated({
+                room: roomMeta,
+                recoveryCode: response.recoveryCode ?? null
+            });
+            setCodeConfirmed(!response.recoveryCode);
+            setInviteUrl(initialInviteUrl);
+            setInviteStatus('');
+            setInviteError('');
         } catch (err) {
             if (!controller.signal.aborted) {
                 setError(err.message || '친구 방을 만들지 못했어요. 다시 시도해 주세요.');
             }
         } finally {
-            setSubmitting(false);
+            submittingRef.current = false;
+            if (!controller.signal.aborted) setSubmitting(false);
         }
     };
+
+    const handleCopyInvite = async () => {
+        if (!created || copyingInvite) return;
+        setInviteStatus('');
+        setInviteError('');
+        let url = inviteUrl;
+        if (!url) {
+            abortRef.current?.abort();
+            const controller = new AbortController();
+            abortRef.current = controller;
+            setCopyingInvite(true);
+            try {
+                const { inviteToken } = await copyFriendInvite(controller.signal, created.room.roomId);
+                if (controller.signal.aborted) return;
+                url = buildInviteUrl(window.location.origin, inviteToken);
+                setInviteUrl(url);
+            } catch (err) {
+                if (!controller.signal.aborted) {
+                    setInviteError(err.message || '초대 링크를 불러오지 못했어요.');
+                }
+                return;
+            } finally {
+                if (!controller.signal.aborted) setCopyingInvite(false);
+            }
+        }
+        try {
+            await navigator.clipboard.writeText(url);
+            setInviteStatus('초대 링크를 복사했어요.');
+        } catch {
+            setInviteStatus('자동 복사가 지원되지 않아요. 아래 입력란에서 직접 복사해 주세요.');
+        }
+    };
+
+    const handleReissueFallback = async () => {
+        if (!created?.room?.roomId || reissuingRef.current) return;
+        abortRef.current?.abort();
+        const controller = new AbortController();
+        abortRef.current = controller;
+        reissuingRef.current = true;
+        setReissuing(true);
+        setError('');
+        try {
+            const data = await reissueOwnerRecoveryCode(controller.signal, created.room.roomId);
+            if (controller.signal.aborted) return;
+            setCreated(prev => prev ? { ...prev, recoveryCode: data.recoveryCode } : prev);
+            setCodeConfirmed(false);
+        } catch (err) {
+            if (!controller.signal.aborted) {
+                setError(resolveRecoveryError(err, 'reissue').message);
+            }
+        } finally {
+            reissuingRef.current = false;
+            if (!controller.signal.aborted) setReissuing(false);
+        }
+    };
+
+    const handleEnter = () => {
+        if (!created) return;
+        const targetRoom = created.room;
+        setCreated(null);
+        setInviteUrl('');
+        onEnterRoom(targetRoom);
+    };
+
+    if (created) {
+        const needsConfirm = Boolean(created.recoveryCode);
+        return (
+            <section className={s.list}>
+                <h2 id="pass-title">친구 방이 만들어졌어요</h2>
+                <p>
+                    <strong>{created.room.name}</strong> · 개인석 {created.room.maxParticipants}석 · {created.room.durationHours}시간 모임
+                </p>
+                <div className={s.createForm}>
+                    <RecoveryCodeCard
+                        code={created.recoveryCode}
+                        title="방장 복구 코드 (1회 표시 · 비공개)"
+                        requireConfirm={needsConfirm}
+                        confirmed={codeConfirmed}
+                        onConfirmedChange={setCodeConfirmed}
+                        onReissueFallback={!created.recoveryCode ? () => void handleReissueFallback() : undefined}
+                        reissuing={reissuing}
+                    />
+                    {error && <p className={s.formError} role="alert">{error}</p>}
+                    <section className={s.inviteCard} aria-label="친구 초대 링크">
+                        <strong>친구 초대 링크 (별도 공유)</strong>
+                        <p className={s.scopeNote}>
+                            친구에게 공유하는 일반 참여 링크예요. 복구 코드와 방장 권한은 포함되지 않아요.
+                        </p>
+                        {inviteUrl && (
+                            <label className={s.field}>
+                                <span>초대 링크 (직접 복사 가능)</span>
+                                <input
+                                    type="text"
+                                    readOnly
+                                    value={inviteUrl}
+                                    onFocus={event => event.target.select()}
+                                />
+                            </label>
+                        )}
+                        <button
+                            type="button"
+                            className={s.secondaryAction}
+                            disabled={copyingInvite}
+                            onClick={() => void handleCopyInvite()}
+                        >
+                            {copyingInvite ? '초대 링크 확인 중…' : '초대 링크 복사'}
+                        </button>
+                        {inviteStatus && <p className={s.scopeNote} role="status">{inviteStatus}</p>}
+                        {inviteError && <p className={s.formError} role="alert">{inviteError}</p>}
+                    </section>
+                    <button
+                        type="button"
+                        className={s.primary}
+                        disabled={needsConfirm && !codeConfirmed}
+                        onClick={handleEnter}
+                    >
+                        {needsConfirm ? '복구 코드 보관 확인 후 방 들어가기' : '방으로 들어가기'}
+                        <Icon name="arrow" />
+                    </button>
+                </div>
+            </section>
+        );
+    }
 
     return (
         <section className={s.list}>
             <h2 id="pass-title">친구 방 만들기</h2>
-            <p>개인석 2~12명 내부 검증용 친구 방을 만들어요.</p>
+            <p>개인석 2~12명 친구 방을 만들어요.</p>
             <form className={s.createForm} onSubmit={submit}>
                 <label className={s.field}>
                     <span>방 이름 ({name.trim().length} / 40자)</span>
@@ -146,13 +303,13 @@ function CreateFriendRoomForm({ onCreated }) {
                     </div>
                 </fieldset>
                 <p className={s.scopeNote}>
-                    생성 즉시 선택한 시간으로 모임이 시작돼요. 종료 30분 전부터 2시간씩 연장할 수 있고,
-                    종료 후 30일간 보관돼요(기한 만료 시 방과 기존 자료 삭제).
-                    방장 권한 복구·관리(4-3)와 추가 자료 기능은 아직 제공되지 않아요.
+                    생성 즉시 선택한 시간으로 모임이 시작되고 방장 복구 코드가 한 번 표시돼요.
+                    종료 30분 전부터 2시간씩 연장할 수 있고, 종료 후 30일간 보관돼요(기한 만료 시 방과 기존 자료 삭제).
+                    공동 관리자·내보내기·초대 링크 교체는 후속 예정이에요.
                 </p>
                 {error && <p className={s.formError} role="alert">{error}</p>}
                 <button type="submit" className={s.primary} disabled={submitting}>
-                    {submitting ? '친구 방 만드는 중…' : '방 만들고 들어가기'}
+                    {submitting ? '친구 방 만드는 중…' : '방 만들기'}
                     {!submitting && <Icon name="arrow" />}
                 </button>
             </form>
@@ -163,9 +320,10 @@ function CreateFriendRoomForm({ onCreated }) {
 function WalkablePlaza({ guest, room, rooms, refreshRooms, color }) {
     const router = useRouter();
     const entering = useRef(false);
-    const [dialogMode, setDialogMode] = useState('pass'); // 'pass' | 'choose' | 'create'
+    const [dialogMode, setDialogMode] = useState('pass'); // 'pass' | 'choose' | 'create' | 'owner'
     const chooseButton = useRef(null);
     const createButton = useRef(null);
+    const ownerButton = useRef(null);
     const friendEnabled = isFriendRoomEnabled();
 
     const navigate = useCallback((id, automatic) => {
@@ -181,30 +339,14 @@ function WalkablePlaza({ guest, room, rooms, refreshRooms, color }) {
     const action = full ? '만석 · 입장 확인' : '들어가기';
     const roomAction = full ? action : '자습실 들어가기';
 
-    const handleFriendCreated = useCallback(created => {
-        if (entering.current) return;
+    const handleEnterFriendRoom = useCallback(roomMeta => {
+        if (!roomMeta?.roomId || entering.current) return;
         entering.current = true;
-        const receivedAt = performance.now();
-        setPendingEntry(created.roomId, {
-            room: {
-                roomId: created.roomId,
-                roomName: created.name,
-                name: created.name,
-                roomKind: 'FRIEND',
-                layoutId: created.layoutId,
-                maxParticipants: created.maxParticipants,
-                roomMaximumPersonCnt: created.maxParticipants,
-                durationHours: created.durationHours ?? 4,
-                meetingId: created.meetingId ?? null,
-                meetingState: created.meetingState ?? (created.meetingEndsAt ? 'ACTIVE' : null),
-                meetingEndsAt: created.meetingEndsAt ?? null,
-                retainUntil: created.retainUntil ?? null,
-                serverNow: created.serverNow ?? null,
-                serverClockReceivedAt: created.serverNow ? receivedAt : null
-            },
+        setPendingEntry(roomMeta.roomId, {
+            room: roomMeta,
             isHost: true
         });
-        router.push('/plaza/' + encodeURIComponent(created.roomId));
+        router.push('/plaza/' + encodeURIComponent(roomMeta.roomId));
     }, [router]);
 
     return (
@@ -230,10 +372,16 @@ function WalkablePlaza({ guest, room, rooms, refreshRooms, color }) {
                 <div className={s.brand}><Logo /><h1>아지트</h1></div>
                 <div className={s.headerGroup}>
                     {friendEnabled && (
-                        <button ref={createButton} className={s.friendCreate} aria-haspopup="dialog" onClick={() => {
-                            setDialogMode('create');
-                            walk.openPass();
-                        }}><Icon name="plus" />친구 방 만들기</button>
+                        <>
+                            <button ref={createButton} className={s.friendCreate} aria-haspopup="dialog" onClick={() => {
+                                setDialogMode('create');
+                                walk.openPass();
+                            }}><Icon name="plus" />친구 방 만들기</button>
+                            <button ref={ownerButton} className={s.ownerManage} aria-haspopup="dialog" onClick={() => {
+                                setDialogMode('owner');
+                                walk.openPass();
+                            }}><Icon name="shield" />방장 복구</button>
+                        </>
                     )}
                     <button ref={chooseButton} className={s.choose} aria-haspopup="dialog" onClick={() => {
                         setDialogMode('choose');
@@ -260,6 +408,7 @@ function WalkablePlaza({ guest, room, rooms, refreshRooms, color }) {
                 onClose={() => {
                     const target = dialogMode === 'choose' ? chooseButton
                         : dialogMode === 'create' ? createButton
+                        : dialogMode === 'owner' ? ownerButton
                         : walk.me;
                     target.current?.focus({ preventScroll: true });
                     setDialogMode('pass');
@@ -269,7 +418,12 @@ function WalkablePlaza({ guest, room, rooms, refreshRooms, color }) {
                     <Login />
                 </header>
                 {dialogMode === 'create' ? (
-                    <CreateFriendRoomForm onCreated={handleFriendCreated} />
+                    <CreateFriendRoomForm onEnterRoom={handleEnterFriendRoom} />
+                ) : dialogMode === 'owner' ? (
+                    <OwnerRecoveryDialog
+                        onEnterRoom={handleEnterFriendRoom}
+                        onClose={() => walk.dialog.current?.close()}
+                    />
                 ) : dialogMode === 'choose' ? (
                     <section className={s.list}>
                         <h2 id="pass-title">자습실 선택</h2>

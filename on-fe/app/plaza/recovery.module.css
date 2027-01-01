@@ -1,0 +1,124 @@
+.card {
+    display: grid;
+    gap: 12px;
+    padding: 14px;
+    border-radius: 12px;
+    background: #fff8dc;
+    border: 1px solid #d4b44f;
+    text-align: left;
+    word-break: keep-all;
+}
+
+.cardMissing {
+    background: #f5f7f1;
+    border-color: #b7c8ba;
+}
+
+.header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.badge {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: #183f35;
+    color: #fffdf4;
+    font-size: 12px;
+    font-weight: bold;
+}
+
+.warning {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: #7c3f0c;
+    line-height: 1.45;
+}
+
+.note {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 500;
+    color: #425f53;
+    line-height: 1.45;
+}
+
+.codeBox {
+    display: grid;
+    gap: 8px;
+}
+
+.codeInput {
+    width: 100%;
+    min-height: 46px;
+    padding: 10px 12px;
+    border-radius: 9px;
+    border: 1.5px solid #183f35;
+    background: #ffffff;
+    color: #183f35;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 16px;
+    font-weight: bold;
+    letter-spacing: 0.04em;
+    user-select: text;
+}
+
+.codeInput:focus-visible {
+    outline: 3px solid #166bb0;
+    outline-offset: 2px;
+}
+
+.copyBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: #183f35 !important;
+    color: #fffdf4 !important;
+    font-size: 14px;
+    font-weight: bold;
+    cursor: pointer;
+    box-shadow: none !important;
+}
+
+.copyBtn:hover {
+    background: #255749 !important;
+}
+
+.copyBtn:focus-visible {
+    outline: 3px solid #166bb0;
+    outline-offset: 2px;
+}
+
+.status {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: #1d5b42;
+}
+
+.checkRow {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #183f35;
+    cursor: pointer;
+    line-height: 1.4;
+}
+
+.checkRow input {
+    margin-top: 2px;
+    width: 18px;
+    height: 18px;
+    flex: none;
+    accent-color: #183f35;
+}
