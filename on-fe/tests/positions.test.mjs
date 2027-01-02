@@ -257,3 +257,247 @@ test('착석 요청 대기와 새 탭에서 복원한 좌석은 이전 이동 �
     assert.equal(errors.length, 0);
     assert.equal(positions.ready, true);
 });
+
+test('COLLISION 응답은 비치명 처리하고 서버 권위 좌표로 보정하며 오래된 충돌 응답은 무시한다', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const collisions = [];
+    const { positions, ready, send, sends, errors } = await setup(t);
+    const unsub = positions.onCollision(event => collisions.push(event));
+    send(snapshot, { roomId: 'A', positions: [me, other] });
+    await ready;
+
+    // 63 이동이 충돌 거절되고 권위 좌표(2180, 536)를 받는다.
+    positions.move({ ...me, x: 2196, isMoving: true }, 0);
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 62, requestedSeq: 63, x: 2180, y: 536, version: 75, serverTs: 1000 });
+    assert.equal(errors.length, 0);
+    assert.equal(positions.ready, true);
+    assert.equal(collisions.length, 1);
+    assert.equal(collisions[0].x, 2180);
+    assert.equal(collisions[0].y, 536);
+    assert.equal(collisions[0].requestedSeq, 63);
+    assert.equal(positions.players.get('me').x, 2180);
+    assert.equal(positions.players.get('me').isMoving, false);
+
+    // 정지 상태에서 같은 권위 좌표로 move를 호출해도 불필요한 재이동 패킷을 보내지 않는다.
+    const countAfterCollision = sends.length;
+    positions.move({ ...me, x: 2180, y: 536, isMoving: false, jumping: false }, 20);
+    assert.equal(sends.length, countAfterCollision);
+
+    // 중복 requestedSeq=63 충돌 응답은 무시한다.
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 62, requestedSeq: 63, x: 2170, y: 536, version: 75, serverTs: 1001 });
+    assert.equal(collisions.length, 1);
+
+    // 오래된 version(74 < 75) 충돌 응답은 최신 위치를 덮지 않는다.
+    positions.move({ ...me, x: 2172, isMoving: true }, 120);
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 62, requestedSeq: 64, x: 2165, y: 536, version: 74, serverTs: 1002 });
+    assert.equal(collisions.length, 1);
+
+    // 65 이동을 보내고 66 이동까지 전송 중(미승인)인 상태에서 65 COLLISION은 즉시 보정한다.
+    positions.move({ ...me, x: 2160, isMoving: true }, 240);
+    positions.move({ ...me, x: 2150, isMoving: false }, 360);
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 62, requestedSeq: 65, x: 2175, y: 536, version: 76, serverTs: 1003 });
+    assert.equal(collisions.length, 2);
+    assert.equal(collisions[1].x, 2175);
+    assert.equal(collisions[1].requestedSeq, 65);
+
+    // 66이 이미 ok: true로 승인된 뒤 늦은 오래된 COLLISION은 최신 위치를 덮지 않는다.
+    send(ack, { ok: true, appliedSeq: 66 });
+    const countAfterApprove = collisions.length;
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 62, requestedSeq: 66, x: 2170, y: 536, version: 76, serverTs: 1004 });
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 62, requestedSeq: 65, x: 2170, y: 536, version: 76, serverTs: 1005 });
+    assert.equal(collisions.length, countAfterApprove);
+
+    unsub();
+});
+
+test('RTT 100ms 초과의 연속 이동 중 지연·반복 COLLISION ACK가 즉시 보정되고 오래된 메시지·타 방·종료 후 메시지는 무시된다', async t => {
+    const collisions = [];
+    const { positions, ready, connection, send, errors } = await setup(t);
+    positions.onCollision(event => collisions.push(event));
+    send(snapshot, { roomId: 'A', positions: [{ ...me, version: 0 }, other] });
+    await ready;
+
+    // RTT 150ms 시뮬레이션: 100ms마다 연속 MOVE(63..66) 전송 중 150ms 지연된 COLLISION이 도착한다.
+    positions.move({ ...me, x: 2196, isMoving: true }, 0); // seq 63
+    positions.move({ ...me, x: 2192, isMoving: true }, 100); // seq 64
+    // t=150: seq 63 COLLISION 도착 (this.seq=64, version=0 허용)
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 62, requestedSeq: 63, x: 2180, y: 536, version: 0 });
+    assert.equal(collisions.length, 1);
+    assert.equal(collisions[0].requestedSeq, 63);
+    assert.equal(collisions[0].x, 2180);
+
+    positions.move({ ...me, x: 2188, isMoving: true }, 200); // seq 65
+    // t=250: seq 64 COLLISION 도착 (this.seq=65)
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 62, requestedSeq: 64, x: 2180, y: 536, version: 1 });
+    assert.equal(collisions.length, 2);
+    assert.equal(collisions[1].requestedSeq, 64);
+
+    // 중복(64) 및 오래된 version(0 < 1), 타 방(B) COLLISION은 무시한다.
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 62, requestedSeq: 64, x: 2170, y: 536, version: 1 });
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 62, requestedSeq: 65, x: 2170, y: 536, version: 0 });
+    send(ack, { roomId: 'B', ok: false, code: 'COLLISION', appliedSeq: 62, requestedSeq: 65, x: 2170, y: 536, version: 2 });
+    assert.equal(collisions.length, 2);
+
+    // 최신 seq 65 COLLISION은 반영되고 연결은 유지된다.
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 62, requestedSeq: 65, x: 2182, y: 536, version: 2 });
+    assert.equal(collisions.length, 3);
+    assert.equal(collisions[2].x, 2182);
+    assert.equal(positions.ready, true);
+    assert.equal(errors.length, 0);
+
+    // 방 전환/연결 종료 후 도착한 지연 COLLISION은 무시한다.
+    connection.detach();
+    assert.equal(positions.ready, false);
+    assert.equal(collisions.length, 3);
+});
+
+test('COLLISION 롤백 직전 인플라이트 후속 이동이 서버에서 승인되면 최종 승인 좌표로 정합을 맞춘다', async t => {
+    const events = [];
+    const { positions, ready, send, errors } = await setup(t);
+    positions.onCollision(event => events.push(event));
+    send(snapshot, { roomId: 'A', positions: [me, other] });
+    await ready;
+
+    // 케이스 1: 63 충돌 후 이미 전송된 64(방향 전환 정지)가 서버에서 승인되고 이후 새 이동이 없는 경우
+    positions.move({ ...me, x: 2196, y: 536, isMoving: true }, 0); // seq 63
+    positions.move({ ...me, x: 2196, y: 510, isMoving: false }, 100); // seq 64
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 62, requestedSeq: 63, x: 2180, y: 536, version: 75 });
+    assert.equal(events.length, 1);
+    assert.equal(events[0].x, 2180);
+    assert.equal(positions.players.get('me').y, 536);
+
+    // 64가 서버에서 승인되면 롤백됐던 hero를 64의 승인 좌표(2196, 510)로 맞춘다.
+    send(ack, { ok: true, appliedSeq: 64 });
+    assert.equal(events.length, 2);
+    assert.equal(events[1].appliedSeq, 64);
+    assert.equal(events[1].requestedSeq, null);
+    assert.equal(events[1].x, 2196);
+    assert.equal(events[1].y, 510);
+    assert.equal(positions.players.get('me').y, 510);
+
+    // 케이스 2: 65 충돌 후 66이 인플라이트였으나, 그 사이 클라이언트가 67을 새로 보냈다면 66 승인으로 되돌리지 않는다.
+    positions.move({ ...me, x: 2190, y: 510, isMoving: true }, 200); // seq 65
+    positions.move({ ...me, x: 2185, y: 490, isMoving: true }, 300); // seq 66
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 64, requestedSeq: 65, x: 2196, y: 510, version: 76 });
+    assert.equal(events.length, 3);
+    positions.move({ ...me, x: 2210, y: 510, isMoving: false }, 400); // seq 67 (새 이동)
+    send(ack, { ok: true, appliedSeq: 66 });
+    assert.equal(events.length, 3);
+    send(ack, { ok: true, appliedSeq: 67 });
+    assert.equal(events.length, 3);
+    assert.equal(errors.length, 0);
+    assert.equal(positions.ready, true);
+});
+
+test('COLLISION 도착 시 대기 중인 RATE_LIMIT 재시도를 취소하고 유예 상태 갱신을 유지한다', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { positions, ready, send, sends, errors } = await setup(t, false);
+    send(snapshot, { roomId: 'A', positions: [me, { ...other, grace: true, version: 74 }] });
+    await ready;
+    assert.equal(positions.players.get('other').grace, true);
+
+    // 유예 해제 브로드캐스트 반영
+    send(pos, { roomId: 'A', updates: [{ ...other, grace: false, version: 75 }] });
+    assert.equal(positions.players.get('other').grace, false);
+
+    // RATE_LIMIT 재시도 대기 중 COLLISION이 오면 이전 충돌 목표를 재전송하지 않는다.
+    positions.move({ ...me, x: 2190, isMoving: true }, 0);
+    send(ack, { ok: false, code: 'RATE_LIMIT', appliedSeq: 62 });
+    const before = sends.length;
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 62, requestedSeq: 63, x: 2200, y: 536, version: 75, serverTs: 1005 });
+    t.mock.timers.tick(2000);
+    assert.equal(sends.length, before);
+    assert.equal(errors.length, 0);
+    assert.equal(positions.ready, true);
+});
+
+test('이동 중 승인된 뒤 COLLISION이 오면 정지 패킷을 즉시 전송하고 연속 충돌에서 중복 정지를 보내지 않는다', async t => {
+    const { positions, ready, send, sends, errors } = await setup(t);
+    positions.onCollision(event => {
+        positions.move({
+            x: event.x,
+            y: event.y,
+            direction: event.direction,
+            isMoving: false,
+            jumping: false
+        }, 250);
+    });
+    send(snapshot, { roomId: 'A', positions: [me, other] });
+    await ready;
+
+    // seq 63 이동이 서버에서 승인(isMoving: true)되고, 고지연으로 seq 64·65가 연달아 전송된다.
+    positions.move({ ...me, x: 2180, isMoving: true }, 0); // seq 63
+    send(ack, { ok: true, appliedSeq: 63 });
+    positions.move({ ...me, x: 2160, isMoving: true }, 110); // seq 64
+    positions.move({ ...me, x: 2140, isMoving: true }, 220); // seq 65
+
+    const beforeCollision = sends.length;
+    // seq 64 COLLISION 도착: 서버 최신 적용본(63)은 isMoving: true이므로 정지 패킷(seq 66)을 즉시 1회 전송한다.
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 63, requestedSeq: 64, x: 2180, y: 536, version: 75 });
+    assert.equal(sends.length, beforeCollision + 1);
+    assert.deepEqual(sends.at(-1).body, {
+        x: 2180, y: 536, direction: 'left', isMoving: false, jumping: false, seq: 66
+    });
+
+    // seq 66 정지가 인플라이트인 상태에서 seq 65 COLLISION이 연이어 도착해도 중복 정지를 보내지 않는다.
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 63, requestedSeq: 65, x: 2180, y: 536, version: 75 });
+    assert.equal(sends.length, beforeCollision + 1);
+
+    // 정지(seq 66) 승인 후 같은 좌표 정지는 중복 전송되지 않고, 이동 재개는 100ms 스로틀 없이 즉시 전송된다.
+    send(ack, { ok: true, appliedSeq: 66 });
+    positions.move({ ...me, x: 2180, y: 536, isMoving: false }, 260);
+    assert.equal(sends.length, beforeCollision + 1);
+    positions.move({ ...me, x: 2190, y: 536, direction: 'right', isMoving: true }, 270);
+    assert.equal(sends.length, beforeCollision + 2);
+    assert.equal(sends.at(-1).body.seq, 67);
+    assert.equal(sends.at(-1).body.isMoving, true);
+
+    // ok: true보다 COLLISION(appliedSeq=67)이 먼저 와도 inFlight에서 67의 isMoving=true를 판별해 정지를 전송한다.
+    positions.move({ ...me, x: 2205, y: 536, direction: 'right', isMoving: true }, 380); // seq 68
+    const beforeEarly = sends.length;
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 67, requestedSeq: 68, x: 2190, y: 536, version: 76 });
+    assert.equal(sends.length, beforeEarly + 1);
+    assert.equal(sends.at(-1).body.isMoving, false);
+    assert.equal(sends.at(-1).body.x, 2190);
+    assert.equal(errors.length, 0);
+});
+
+test('이동 중 RATE_LIMIT 뒤 COLLISION이 오면 이전 이동 재시도를 취소하고 정지 패킷만 전송·재시도한다', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { positions, ready, send, sends, errors } = await setup(t);
+    positions.onCollision(event => {
+        positions.move({
+            x: event.x,
+            y: event.y,
+            direction: event.direction,
+            isMoving: false,
+            jumping: false
+        }, 250);
+    });
+    send(snapshot, { roomId: 'A', positions: [me, other] });
+    await ready;
+
+    positions.move({ ...me, x: 2180, isMoving: true }, 0); // seq 63
+    send(ack, { ok: true, appliedSeq: 63 });
+    positions.move({ ...me, x: 2160, isMoving: true }, 120); // seq 64
+    send(ack, { ok: false, code: 'RATE_LIMIT', appliedSeq: 63 });
+
+    // RATE_LIMIT 대기 중 COLLISION 도착: 이전 충돌 이동 재시도를 취소하고 정지(seq 65)를 즉시 보낸다.
+    const before = sends.length;
+    send(ack, { ok: false, code: 'COLLISION', appliedSeq: 63, requestedSeq: 64, x: 2180, y: 536, version: 75 });
+    assert.equal(sends.length, before + 1);
+    assert.equal(sends.at(-1).body.seq, 65);
+    assert.equal(sends.at(-1).body.isMoving, false);
+
+    // 정지 패킷 자체가 RATE_LIMIT을 받아도 충돌 좌표가 아닌 정지 패킷을 재시도한다.
+    send(ack, { ok: false, code: 'RATE_LIMIT', appliedSeq: 63 });
+    t.mock.timers.tick(160);
+    assert.equal(sends.length, before + 2);
+    assert.equal(sends.at(-1).body.seq, 66);
+    assert.equal(sends.at(-1).body.isMoving, false);
+    assert.equal(sends.at(-1).body.x, 2180);
+    send(ack, { ok: true, appliedSeq: 66 });
+    t.mock.timers.tick(2000);
+    assert.equal(sends.length, before + 2);
+    assert.equal(errors.length, 0);
+});

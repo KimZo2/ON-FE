@@ -24,55 +24,13 @@ export function floorPoint(view, x, y) {
     return { x: (x - view.left) / view.scale, y: (y - view.top) / view.scale };
 }
 
-// 같은 위치에서 입장한 감자들은 화면에서만 옆으로 비켜 그린다. 서버 좌표는 바꾸지 않는다.
-export function spread(people, view, width = Infinity, height = Infinity, plan = defaultPlan) {
-    const { walkable, clear } = plan;
-    const visible = [];
-    const { scale, left = 0, top = 0 } = view;
-    const spacing = Math.max(58, 69 / scale);
-    const overlaps = point => visible.find(p =>
-        Math.abs(point.x - p.x) < spacing - 1 && Math.abs(point.y - p.y) < 54);
-    for (const person of people) {
-        const neighbor = overlaps(person);
-        if (!neighbor || person.me || person.seat) {
-            visible.push({ ...person, extra: 0 });
-            continue;
-        }
-        // 기준 감자 양옆의 두 자리만 사용한다. 옆으로 옮긴 감자에서 다시 퍼뜨리지 않는다.
-        const anchor = neighbor.anchor ?? neighbor;
-        const spot = [spacing, -spacing].map(dx => ({ x: anchor.x + dx, y: anchor.y })).find(p => {
-            const x = left + p.x * scale, y = top + p.y * scale;
-            return x >= 34 && x <= width - 34 && y >= 64 * scale + 32 && y <= height - 4
-                && walkable(p.x, p.y) && clear(anchor, p) && !overlaps(p);
-        });
-        if (spot) visible.push({ ...person, ...spot, anchor });
-        else anchor.extra++;
-    }
-    return visible;
-}
-
-function crowdLabel(ctx, person, view, width, height) {
-    const { scale, left, top } = view;
-    const x = person.x * scale + left;
-    const y = person.y * scale + top;
-    if (x < 0 || x > width || y < 0 || y > height) return;
-    const offset = y + 34 < height ? 16 : -64 * scale - 46;
-    ctx.save();
-    ctx.translate((clamp(x, 30, width - 30) - left) / scale, person.y + offset / scale);
-    ctx.scale(1 / scale, 1 / scale);
-    ctx.fillStyle = ink;
-    ctx.beginPath();
-    ctx.roundRect(-26, -11, 52, 22, 9);
-    ctx.fill();
-    ctx.font = 'bold 13px Pretendard, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = cream;
-    ctx.fillText('+' + person.extra + '명', 0, 4);
-    ctx.restore();
+// 모든 캐릭터는 서버·권위 좌표 그대로 그린다. 화면에서만 다른 캐릭터를 옆으로 밀지 않는다.
+export function orderPeople(people) {
+    return [...people].sort((a, b) => (a.y - b.y) || (a.me ? 1 : b.me ? -1 : 0));
 }
 
 function drawPerson(ctx, assets, person, scale, now, reduced) {
-    const { x, y, me, avatar, nickname, direction, isMoving, jumpStart } = person;
+    const { x, y, me, avatar, nickname, direction, isMoving, jumpStart, grace } = person;
     const t = jumpStart == null ? 0 : clamp((now - jumpStart) / 480, 0, 1);
     const lift = 4 * t * (1 - t);
     const w = 56, h = w * 344 / 304;
@@ -82,6 +40,8 @@ function drawPerson(ctx, assets, person, scale, now, reduced) {
     const frame = lift && !reduced ? 1 : moving ? [1, 0, 2, 0][Math.floor(now / 90) % 4] : 0;
     const sprite = assets[colors[avatar] || 'yellow'];
     const top = y + (person.seat ? 0 : 3) - visibleHeight - lift * (reduced ? 14 : 48) - (moving ? Math.abs(Math.sin(now / 57)) * 3 : 0);
+    ctx.save();
+    if (grace && !me) ctx.globalAlpha = 0.55;
     if (!person.seat) {
         ctx.fillStyle = '#38241455';
         ctx.beginPath();
@@ -116,6 +76,7 @@ function drawPerson(ctx, assets, person, scale, now, reduced) {
     }
     ctx.fillStyle = me ? ink : cream;
     ctx.fillText(label, 0, -8.5, 112);
+    ctx.restore();
     ctx.restore();
 }
 
@@ -178,6 +139,8 @@ export function paint(ctx, background, assets, view, dpr, people, path, overview
         ctx.fillText('휴게실', WALL / 2, -10 / scale);
         ctx.fillText('자습실', WALL + (WIDTH - WALL) / 2, -10 / scale);
         for (const person of [...people].reverse()) {
+            ctx.save();
+            if (person.grace && !person.me) ctx.globalAlpha = 0.55;
             ctx.beginPath();
             ctx.arc(person.x, person.y, (person.me ? 6 : 4) / scale, 0, Math.PI * 2);
             ctx.strokeStyle = ink;
@@ -185,14 +148,10 @@ export function paint(ctx, background, assets, view, dpr, people, path, overview
             ctx.fillStyle = person.me ? gold : cream;
             ctx.fill();
             ctx.stroke();
+            ctx.restore();
         }
     } else {
-        const width = ctx.canvas.width / dpr;
-        const height = ctx.canvas.height / dpr;
-        const visible = spread(people, view, width, height, plan).sort((a, b) => a.y - b.y);
+        const visible = orderPeople(people);
         for (const person of visible) drawPerson(ctx, assets, person, scale, now, reduced);
-        for (const person of visible) {
-            if (person.extra) crowdLabel(ctx, person, view, width, height);
-        }
     }
 }

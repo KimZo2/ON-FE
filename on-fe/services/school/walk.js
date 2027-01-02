@@ -1,11 +1,21 @@
-import { advance, movementCodes } from '../plaza/movement.js';
+import { movementCodes } from '../plaza/movement.js';
 import { clickedSeat, nearestSeat, seated, withinSeat } from './study.js';
 import { defaultPlan, passageTarget } from './plan.js';
 import { camera, floorPoint, paint } from './view.js';
 import { makeBackdrop } from './art.js';
+import {
+    advanceWithCollision,
+    collectSolidBlockers,
+    isGracePlayer,
+    planPathWithBlockers
+} from './collision.js';
+
+const CORRECTION_MS = 85;
+const REROUTE_COOLDOWN_MS = 250;
+const MAX_REROUTES = 3;
 
 export function mountSchool(canvas, positions, assets, name, onChange, study, plan = defaultPlan) {
-    const { desks, loungeSpawn: LOUNGE, studySpawn: STUDY, wallX: WALL, width: WIDTH, height: HEIGHT, pathTo, walkable, sitRange } = plan;
+    const { desks, loungeSpawn: LOUNGE, studySpawn: STUDY, wallX: WALL, width: WIDTH, height: HEIGHT, walkable, sitRange } = plan;
     const hero = { ...positions.players.get(positions.userId), me: true, isMoving: false, jumping: false };
     if (!walkable(hero.x, hero.y)) throw new Error('복원된 위치를 확인할 수 없어요.');
     const background = makeBackdrop(assets, name, plan);
@@ -14,12 +24,55 @@ export function mountSchool(canvas, positions, assets, name, onChange, study, pl
     const keys = new Set();
     const others = new Map();
     let path = [];
+    let pathGoal = null;
+    let reroutes = 0;
+    let lastReroute = -Infinity;
+    let correction = null;
     let frame, view, width, height, dpr;
     let previous = performance.now();
     let zoom = 1;
     let overview = false;
     let dirty = true;
     let lounge = hero.x < WALL;
+
+    const currentBlockers = () => collectSolidBlockers(
+        positions.players,
+        hero.userId,
+        study.snapshot().public?.seats ?? []
+    );
+
+    const visualHero = now => {
+        if (!correction) return hero;
+        const t = reduced.matches ? 1 : Math.min(1, (now - correction.start) / CORRECTION_MS);
+        const x = correction.fromX + (hero.x - correction.fromX) * t;
+        const y = correction.fromY + (hero.y - correction.fromY) * t;
+        if (t >= 1) correction = null;
+        return { ...hero, x, y };
+    };
+
+    const unsubscribeCollision = positions.onCollision?.(ack => {
+        if (!Number.isFinite(ack?.x) || !Number.isFinite(ack?.y) || !walkable(ack.x, ack.y)) return;
+        const now = performance.now();
+        const drawn = visualHero(now);
+        const dist = Math.hypot(drawn.x - ack.x, drawn.y - ack.y);
+        hero.x = ack.x;
+        hero.y = ack.y;
+        path = [];
+        pathGoal = null;
+        reroutes = 0;
+        if (!keys.size) {
+            hero.isMoving = false;
+            if (!locked()) positions.move(hero, now);
+        }
+        if (lounge !== (hero.x < WALL)) {
+            lounge = !lounge;
+            status();
+        }
+        correction = !reduced.matches && dist > 0.5 && dist <= 160
+            ? { fromX: drawn.x, fromY: drawn.y, start: now }
+            : null;
+        dirty = true;
+    });
 
     let lastStudy;
     let selected = null;
@@ -97,12 +150,39 @@ export function mountSchool(canvas, positions, assets, name, onChange, study, pl
             status();
             dirty = true;
         }
-        const { x, y, isMoving, jumping } = hero;
+        const { x, y, direction: prevDirection, isMoving, jumping } = hero;
         if (jumping && now - hero.jumpStart >= 480) {
             hero.jumping = false;
             hero.jumpStart = null;
         }
-        if (!locked() && (path.length || keys.size)) advance(hero, keys, path, dt * 258, walkable);
+        const seats = currentStudy.public?.seats ?? [];
+        if (!locked() && (path.length || keys.size)) {
+            const blockers = collectSolidBlockers(positions.players, hero.userId, seats);
+            const step = advanceWithCollision(hero, keys, path, dt * 258, walkable, blockers);
+            if (step.blocked && !keys.size && path.length) {
+                if (pathGoal && reroutes < MAX_REROUTES && now - lastReroute >= REROUTE_COOLDOWN_MS) {
+                    lastReroute = now;
+                    reroutes++;
+                    const rerouted = planPathWithBlockers(plan, hero, pathGoal, blockers);
+                    if (rerouted.length) {
+                        path = rerouted;
+                    } else {
+                        path = [];
+                        pathGoal = null;
+                    }
+                } else {
+                    path = [];
+                    pathGoal = null;
+                }
+                dirty = true;
+            }
+            if (!path.length && !keys.size) pathGoal = null;
+            if (keys.size && hero.x === x && hero.y === y && (step.intendedX || step.intendedY)) {
+                hero.direction = Math.abs(step.intendedX) > Math.abs(step.intendedY)
+                    ? (step.intendedX > 0 ? 'right' : 'left')
+                    : (step.intendedY > 0 ? 'down' : 'up');
+            }
+        }
         const dx = hero.x - x, dy = hero.y - y;
         if (dx || dy) {
             hero.direction = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
@@ -111,29 +191,32 @@ export function mountSchool(canvas, positions, assets, name, onChange, study, pl
                 status();
             }
         }
+        const turned = hero.direction !== prevDirection;
         hero.isMoving = Boolean((dx || dy) && (keys.size || path.length));
-        if (dx || dy || isMoving || jumping !== hero.jumping) positions.move(hero, now);
+        if (dx || dy || turned || isMoving || jumping !== hero.jumping) positions.move(hero, now);
         const target = !lounge && !locked() && nextSeat();
         if ((target?.id ?? null) !== nearby) {
             nearby = target?.id ?? null;
             status();
         }
         interpolate(now);
-        if (dirty || dx || dy || isMoving || jumping) {
-            const seats = currentStudy.public?.seats ?? [];
+        const smoothing = correction !== null;
+        if (dirty || smoothing || dx || dy || turned || isMoving || jumping) {
             const occupied = new Map(seats.filter(seat => seat.userId !== hero.userId).map(seat => [seat.userId, seat]));
             occupied.set(hero.userId, currentStudy.me);
-            const actors = [hero, ...others.values()].map(actor => {
+            const drawnHero = visualHero(now);
+            const actors = [drawnHero, ...others.values()].map(actor => {
                 const seat = occupied.get(actor.userId);
                 const desk = desks[seat?.seatId - 1];
-                if (!desk || !seated(seat.state)) return actor;
-                return { ...actor, x: desk.x, y: desk.coverY,
+                const grace = isGracePlayer(actor);
+                if (!desk || !seated(seat.state)) return { ...actor, grace };
+                return { ...actor, grace, x: desk.x, y: desk.coverY,
                     direction: desk.facing, isMoving: false, jumpStart: null, seat: seat.state };
             });
             view = camera(actors[0], width, height, zoom, overview, plan);
             paint(ctx, background, assets, view, dpr, actors, path, overview, now, reduced.matches,
                 seats, selected ?? nearby, plan);
-            dirty = false;
+            dirty = correction !== null;
         }
         frame = requestAnimationFrame(tick);
     }
@@ -141,6 +224,8 @@ export function mountSchool(canvas, positions, assets, name, onChange, study, pl
     const stop = () => {
         keys.clear();
         path = [];
+        pathGoal = null;
+        reroutes = 0;
         if (hero.isMoving || hero.jumping) {
             hero.isMoving = hero.jumping = false;
             hero.jumpStart = null;
@@ -154,7 +239,11 @@ export function mountSchool(canvas, positions, assets, name, onChange, study, pl
         selected = seatId;
         focus();
         keys.clear();
-        path = pathTo(hero, target);
+        pathGoal = { x: target.x, y: target.y };
+        reroutes = 0;
+        lastReroute = -Infinity;
+        path = planPathWithBlockers(plan, hero, pathGoal, currentBlockers());
+        if (!path.length) pathGoal = null;
         overview = false;
         dirty = true;
         status();
@@ -208,6 +297,8 @@ export function mountSchool(canvas, positions, assets, name, onChange, study, pl
             selected = null;
             status();
             path = [];
+            pathGoal = null;
+            reroutes = 0;
             dirty = true;
         }
     };
@@ -239,6 +330,7 @@ export function mountSchool(canvas, positions, assets, name, onChange, study, pl
             status();
         },
         destroy() {
+            unsubscribeCollision?.();
             cancelAnimationFrame(frame);
             observer.disconnect();
             canvas.removeEventListener('click', tap);
